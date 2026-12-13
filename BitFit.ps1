@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.16 (13-12-2026) - VitAll IT
+    BitFit 2.17 (13-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.16'
+$script:versie = '2.17'
 $script:versieDatum = '13-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -3329,6 +3329,11 @@ function Install-BitFitUpdate($Res) {
 function Start-UpdateZoeken {
     if (-not (Test-UpdateMogelijk)) { return }
     if ($script:updateTaak) { return }
+    # Al een nieuwe versie geplaatst? Niet nog eens: dan zou BitFit-vorige.ps1 de nieuwe versie worden
+    if ($script:updateGeplaatst) {
+        if ($script:updateHandmatig) { $script:updateHandmatig = $false; Show-Melding "Versie $script:updateGeplaatst staat al klaar. Klik linksonder op de oranje tekst om BitFit opnieuw te starten." }
+        return
+    }
     $script:rsUpdate = New-Werkruimte
     $script:updateTaak = Start-InWerkruimte $script:rsUpdate $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
 }
@@ -3353,8 +3358,9 @@ function Test-UpdateZoeken {
         'klaar' {
             try {
                 Install-BitFitUpdate $res
-                $script:updateLink.Text = "Nieuwe versie $($res.Versie) staat klaar: herstarten"
-                if (-not $script:updateLink.Visible) { $script:updateLink.Visible = $true; $script:zijOnder.Height += 24 }
+                $script:updateGeplaatst = $res.Versie
+                $script:updateLink.Text = "Versie $($res.Versie) klaar: herstarten"
+                if (-not $script:updateLink.Visible) { $script:updateLink.Visible = $true; $script:zijOnder.Height += $script:updateLink.Height }
             } catch {
                 Write-Log "Nieuwe versie plaatsen mislukt: $($_.Exception.Message)"
                 if ($handmatig) { Show-Melding "De nieuwe versie kon niet worden geplaatst: $($_.Exception.Message)" 'Warning' }
@@ -3903,7 +3909,8 @@ $script:meerMenu.Font = $script:fNormaal
 # Melding als er een nieuwe versie klaarstaat (verborgen tot dan)
 $script:updateLink = New-ZijLink 'Nieuwe versie staat klaar: herstarten' { Invoke-Veilig { Start-BitFitOpnieuw } }
 $script:updateLink.Dock = 'Top'
-$script:updateLink.Height = 24
+$script:updateLink.Height = 36
+$script:updateLink.Font = $script:fVet
 $script:updateLink.LinkColor = $script:kOranje
 $script:updateLink.Visible = $false
 $script:meerLink = New-ZijLink 'Meer ▾' { $script:meerMenu.Show($script:meerLink, (New-Object System.Drawing.Point(0, $script:meerLink.Height))) }
