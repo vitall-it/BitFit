@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.17 (13-12-2026) - VitAll IT
+    BitFit 2.18 (13-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.17'
+$script:versie = '2.18'
 $script:versieDatum = '13-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -563,6 +563,10 @@ function Get-ZijStatus($Module) {
     if ($script:uitvoeren -and $script:huidigeTaak -and $script:huidigeTaak.Module -eq $Module) { return 'Bezig...' }
     if ($Module.Scannen) { return 'Bezig met zoeken...' }
     if (-not $Module.Gescand) { return 'Nog niet bekeken' }
+    if ($Module.Sleutel -eq 'hardware') {
+        $n = Get-UpgradeAantal
+        return $(if ($n -eq 1) { '1 upgrade-advies' } elseif ($n) { "$n upgrade-adviezen" } else { 'geen upgrade nodig' })
+    }
     $gedaan = @($Module.Taken | Where-Object { $_.Status -eq 'Gedaan' }).Count
     $tekst = '{0} aangevinkt' -f $Module.Aantal
     if ($gedaan -gt 0) { $tekst += ", $gedaan gedaan" }
@@ -1169,9 +1173,8 @@ $script:modVersnellen = New-Module 'versnellen' 'Windows versnellen' 3 `
     'Suggesties om deze pc sneller te maken. Er verandert niets tot je uitvoert; wijzigingen zijn terug te draaien.' `
     @('Wat', 'Effect', 'Risico', 'Soort', 'Status', 'Tijd') `
     @(470, 66, 66, 140, 80, 56)
-$script:categorieVolgorde = @('Opstarten', 'Processen', 'Opslag', 'Services', 'Instellingen', 'Beveiliging', 'Onderhoud', 'Hardware')
+$script:categorieVolgorde = @('Opstarten', 'Processen', 'Opslag', 'Services', 'Instellingen', 'Beveiliging', 'Onderhoud')
 $script:categorieNaam = @{
-    'Hardware'     = 'Hardware: welke upgrade loont? (kosten en baten, alleen advies)'
     'Opstarten'    = 'Programma''s die automatisch starten bij aanmelden'
     'Processen'    = 'Programma''s die op dit moment veel vragen'
     'Opslag'       = 'Opslagruimte'
@@ -1191,6 +1194,24 @@ $script:modVersnellen.Sorteer = {
     $rang = @{ 'Hoog' = 0; 'Middel' = 1; 'Klein' = 2; 'Geen' = 3 }
     $taken | Sort-Object @{ Expression = { [int]$_.Data.Volgorde } }, @{ Expression = { -not $_.KanUitvoeren } }, @{ Expression = { $rang[$_.Data.Impact] } }, @{ Expression = { $_.Titel } }
 }
+
+# ================================================================== onderdeel 4: Hardware upgraden
+# Aantal adviezen dat iets oplevert (zonder de conclusie en zonder regels die alleen 'in orde' melden)
+function Get-UpgradeAantal {
+    return @($script:modHardware.Taken | Where-Object { $_.Data.Impact -ne 'Geen' -and $_.Data.Volgorde -ne 1 }).Count
+}
+# Alleen advies. De gegevens komen uit dezelfde analyse als Windows versnellen.
+$script:modHardware = New-Module 'hardware' 'Hardware upgraden' 4 `
+    'Welke upgrade maakt deze pc merkbaar sneller, en wat kost dat? Alleen advies: BitFit koopt of verandert hier niets.' `
+    @('Wat', 'Snelheidswinst', 'Kosten-baten', 'Kosten', 'Status', 'Tijd') `
+    @(430, 100, 230, 140, 0, 0)
+$script:modHardware.Groepen = @(, @('Hardware', 'Onderdelen van deze pc, van belangrijk naar minder belangrijk'))
+$script:modHardware.Snelkoppeling = 'Hardware upgraden'
+$script:modHardware.Legenda = "Alleen advies: dit doe je zelf (of laat je doen). BitFit koopt of verandert niets.`r`n`r`n" +
+    "Snelheidswinst: hoeveel sneller de pc er merkbaar van wordt (Hoog, Middel, Klein of Geen).`r`n" +
+    "Kosten-baten: of het geld en moeite waard is. Prijzen zijn een indicatie (december 2026).`r`n" +
+    "Bij sommige regels staat rechts een knop, bijvoorbeeld om de snelheid van je schijven te meten. Dubbelklikken op zo'n regel werkt ook."
+$script:modHardware.Sorteer = $script:modVersnellen.Sorteer
 
 function Get-MapGrootte {
     param([string]$Pad, [datetime]$OuderDan = [datetime]::MaxValue)
@@ -1282,8 +1303,10 @@ function Add-Suggestie {
     # De gegevens van de actie en de beoordeling samen bewaren
     $d = @{ Impact = $Impact; Risico = $risicoTekst; Categorie = $Categorie; Actie = $Data; Volgorde = $Volgorde; Kosten = $Kosten; Verdict = $Verdict }
     if ($Data -is [hashtable]) { foreach ($k in $Data.Keys) { if (-not $d.ContainsKey($k)) { $d[$k] = $Data[$k] } } }
-    New-Taak -Module $script:modVersnellen -Groep $Categorie -Titel $Titel -Toelichting $Toelichting `
-        -Kolommen @($Impact, $risicoTekst, $soortTekst) -Actie $Actie -Data $d -Openen $Openen -OpenenTekst $OpenenTekst `
+    $doel = $(if ($Categorie -eq 'Hardware') { $script:modHardware } else { $script:modVersnellen })
+    $kol = $(if ($Categorie -eq 'Hardware') { @($Impact, $Verdict, $Kosten) } else { @($Impact, $risicoTekst, $soortTekst) })
+    New-Taak -Module $doel -Groep $Categorie -Titel $Titel -Toelichting $Toelichting `
+        -Kolommen $kol -Actie $Actie -Data $d -Openen $Openen -OpenenTekst $OpenenTekst `
         -Kleuren $kleuren -Kop $kop -Grijs $(if ($isUpgrade) { $false } else { $null })
 }
 
@@ -1501,7 +1524,7 @@ $script:openOpslagMeten = {
     if ($script:bezig) { Show-Melding 'BitFit is nog bezig. Probeer het zo meteen opnieuw.'; return }
     $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })
     if (-not (Show-Vraag ("BitFit meet nu de lees- en schrijfsnelheid van {0}.`r`n`r`nDat duurt ongeveer een halve minuut per schijf. Sluit zware programma's voor een eerlijke meting. Er worden geen bestanden van jou gewijzigd.`r`n`r`nStarten?" -f (($schijven | ForEach-Object Name) -join ', ')))) { return }
-    $M = $script:modVersnellen
+    $M = $script:modHardware
     $script:scanModule = $M
     Set-Bezig $true
     $regels = @()
@@ -1575,6 +1598,7 @@ $openTaakbeheer = { param($d) Start-Process taskmgr.exe }
 # ================================================================== analyse
 function Invoke-Analyse {
     $script:modVersnellen.Taken.Clear()
+    $script:modHardware.Taken.Clear()
     Write-Log ("=== Analyse {0:dd-MM-yyyy HH:mm} op {1} (beheerder: {2})" -f (Get-Date), $env:COMPUTERNAME, $script:isAdmin)
 
     # ---------------------------------------------------------- systeem
@@ -2158,7 +2182,7 @@ function Invoke-Analyse {
     }
 
     # --- Snelheid van de opslag meten (op verzoek, met het Windows-hulpmiddel WinSAT)
-    Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Schijven meten: dubbelklik hier, of klik en gebruik de knop rechts' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 52 `
+    Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Schijven meten: snelheid van HDD en SSD (dubbelklik)' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 52 `
         -Toelichting ("Dubbelklik op deze regel, of klik op de knop Schijven meten rechts naast deze uitleg.`r`n`r`nBitFit meet met WinSAT, een hulpmiddel dat in Windows zit, hoe snel elke interne schijf leest en schrijft. Duurt ongeveer een halve minuut per schijf; sluit zware programma's voor een eerlijke meting.`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s. Een SSD die veel lager uitkomt, zit vaak bijna vol, is oud of zit in een langzamere aansluiting.{0}" -f $script:laatsteMeting) `
         -Openen $script:openOpslagMeten -OpenenTekst 'Schijven meten'
 
@@ -2278,6 +2302,8 @@ function Invoke-Analyse {
     if (@($advies | Where-Object { $_.Leeg }).Count) { $zin += ' De accu is defect: vervangen loont, vooral voor betrouwbaarheid (niet uitvallen zonder stekker, firmware-updates), nauwelijks voor snelheid.' }
     Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
         -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
+    $nUp = Get-UpgradeAantal
+    $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 upgrade-advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
 
     # ---------------------------------------------------------- beveiliging
     Set-Status 'Beveiliging bekijken...' 94
@@ -2476,27 +2502,30 @@ function Get-VersnelVoorwerk {
 
 function Start-VersnelAnalyse {
     $M = $script:modVersnellen
+    $H = $script:modHardware
     $wasBezig = $script:bezig
-    $M.Scannen = $true
+    $M.Scannen = $true; $H.Scannen = $true
     $script:scanModule = $M
     if (-not $wasBezig) { Set-Bezig $true }
     Update-ModuleLijst $M
+    Update-ModuleLijst $H
     Start-VersnelVoorwerk
     try {
         Invoke-Analyse
-        $M.Gescand = $true
+        $M.Gescand = $true; $H.Gescand = $true
         $nUitv = @($M.Taken | Where-Object KanUitvoeren).Count
         Write-Log ("Windows versnellen: {0} suggesties, {1} uit te voeren" -f $M.Taken.Count, $nUitv)
     } catch {
         Write-Log "FOUT bij analyse: $_"
         $M.Info = "De analyse liep vast: $($_.Exception.Message)"
     } finally {
-        $M.Scannen = $false
+        $M.Scannen = $false; $H.Scannen = $false
         $script:scanModule = $null
         if (-not $wasBezig) { Set-Bezig $false }
     }
     Update-ModuleLijst $M
-    if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+    Update-ModuleLijst $H
+    foreach ($x in @($M, $H)) { if ($x.InfoLabel) { $x.InfoLabel.Text = $x.Info; $x.InfoLabel.ForeColor = $script:kGrijs } }
     Write-Opstart 'analyse Windows versnellen'
 }
 
@@ -2946,7 +2975,7 @@ function Update-WekelijkseTaak {
 }
 
 # ================================================================== alles op een rij
-$script:modules = @($script:modVerwijderen, $script:modBijwerken, $script:modVersnellen)
+$script:modules = @($script:modVerwijderen, $script:modBijwerken, $script:modVersnellen, $script:modHardware)
 $script:maakHerstelpunt = $true
 $script:actieTitel = ''
 $script:totaalGekozen = 0
@@ -3077,6 +3106,7 @@ function Request-Uitvoeren([object[]]$Modules) {
 
 function Start-Uitvoeren([object[]]$Modules) {
     if ($script:bezig) { return }
+    $Modules = @($Modules | Where-Object { $_.Sleutel -ne 'hardware' })   # alleen advies, niets uit te voeren
     # Leest een onderdeel nog in op de achtergrond? Dan eerst wachten (of zonder dat onderdeel verder)
     $lezend = @($Modules | Where-Object { $_.Scannen })
     if ($lezend.Count) {
@@ -3404,6 +3434,27 @@ if ($script:stil) {
 }
 
 # ================================================================== venster
+# Eigen taakbalk-identiteit. Zonder deze regel ziet Windows BitFit als 'PowerShell' en toont het
+# in de taakbalk het PowerShell-pictogram; met een eigen id gebruikt de taakbalk het BitFit-pictogram
+# van het venster. Aangeroepen via een tijdelijke koppeling in het geheugen (geen Add-Type, geen
+# bestand op schijf, dus geen probleem met Smart App Control).
+function Set-TaakbalkId([string]$Id) {
+    try {
+        $naam = New-Object System.Reflection.AssemblyName('BitFitTaakbalk')
+        $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($naam, [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+        $mb = $asm.DefineDynamicModule('BitFitTaakbalk')
+        $tb = $mb.DefineType('BitFitShell32', [System.Reflection.TypeAttributes]'Public, Class')
+        $m = $tb.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll',
+            [System.Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [System.Reflection.CallingConventions]::Standard,
+            [int], [Type[]]@([string]), [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Unicode)
+        $m.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+        $type = $tb.CreateType()
+        $hr = $type.GetMethod('SetCurrentProcessExplicitAppUserModelID').Invoke($null, @($Id))
+        if ($hr -ne 0) { Write-Log ("Taakbalk-id instellen gaf code {0:X8}" -f $hr) }
+    } catch { Write-Log "Taakbalk-id instellen lukte niet: $($_.Exception.Message)" }
+}
+Set-TaakbalkId 'VitAllIT.BitFit'
+
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $form = New-Object System.Windows.Forms.Form
@@ -3954,7 +4005,38 @@ function Show-Herstelpunten {
     if (Show-Vraag $tekst) { Start-Process -FilePath "$env:windir\System32\rstrui.exe" }
 }
 
+# Pictogram voor Hardware upgraden: een chip met een pijl omhoog, zelf getekend
+function New-ChipPictogram([int]$Maat) {
+    $b = New-Object System.Drawing.Bitmap($Maat, $Maat)
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $f = $Maat / 32.0
+    $pin = New-Object System.Drawing.Pen($script:kMint, [single](2 * $f))
+    foreach ($i in 0..3) {
+        $p = [single]((8 + $i * 5.3) * $f)
+        $g.DrawLine($pin, $p, [single](2 * $f), $p, [single](7 * $f))
+        $g.DrawLine($pin, $p, [single](25 * $f), $p, [single](30 * $f))
+        $g.DrawLine($pin, [single](2 * $f), $p, [single](7 * $f), $p)
+        $g.DrawLine($pin, [single](25 * $f), $p, [single](30 * $f), $p)
+    }
+    $kw = New-Object System.Drawing.SolidBrush($script:kMint)
+    $g.FillRectangle($kw, [single](6 * $f), [single](6 * $f), [single](20 * $f), [single](20 * $f))
+    $oranje = New-Object System.Drawing.SolidBrush($script:kOranje)
+    $pijl = [System.Drawing.PointF[]]@(
+        (New-Object System.Drawing.PointF([single](16 * $f), [single](9 * $f))),
+        (New-Object System.Drawing.PointF([single](22.5 * $f), [single](16 * $f))),
+        (New-Object System.Drawing.PointF([single](18.5 * $f), [single](16 * $f))),
+        (New-Object System.Drawing.PointF([single](18.5 * $f), [single](23 * $f))),
+        (New-Object System.Drawing.PointF([single](13.5 * $f), [single](23 * $f))),
+        (New-Object System.Drawing.PointF([single](13.5 * $f), [single](16 * $f))),
+        (New-Object System.Drawing.PointF([single](9.5 * $f), [single](16 * $f))))
+    $g.FillPolygon($oranje, $pijl)
+    $pin.Dispose(); $kw.Dispose(); $oranje.Dispose(); $g.Dispose()
+    return $b
+}
+
 function Get-ModulePictogram([string]$Naam, [string]$Bron, [int]$Maat) {
+    if ($Naam -eq 'Hardware upgraden') { try { return (New-ChipPictogram $Maat) } catch { return $null } }
     # 1. de oude snelkoppeling, als die er is (zoals op de laptop)
     foreach ($lnk in @((Join-Path $script:map "oude-snelkoppelingen\$Naam.lnk"), (Join-Path ([Environment]::GetFolderPath('Desktop')) "$Naam.lnk"))) {
         if (-not (Test-Path -LiteralPath $lnk)) { continue }
@@ -4346,6 +4428,14 @@ New-ModulePaneel $script:modVersnellen @(
     (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVersnellen.Taken) { Set-Gekozen $t $false }; Update-Tellers }),
     (New-Knop 'Wijzigingen terugdraaien...' { Invoke-Veilig { Set-Bezig $true; try { Invoke-Herstel } finally { Set-Bezig $false } } })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
+
+# --- 4. Hardware upgraden (alleen advies: geen vinkjes, niets uit te voeren)
+New-ModulePaneel $script:modHardware @(
+    (New-Knop 'Schijven meten' { Invoke-Veilig { & $script:openOpslagMeten $null } }),
+    (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' })
+) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
+$script:modHardware.Lv.CheckBoxes = $false
+$script:modHardware.KnopUitvoeren.Visible = $false
 
 # --- 3. Software bijwerken
 New-ModulePaneel $script:modBijwerken @(
