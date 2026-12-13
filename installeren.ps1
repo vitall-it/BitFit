@@ -41,8 +41,11 @@ try {
     $bitfit = Join-Path $doel 'BitFit.ps1'
     if (Test-Path -LiteralPath $bitfit) { Copy-Item -LiteralPath $bitfit -Destination (Join-Path $doel 'BitFit-vorige.ps1') -Force }
     [IO.File]::WriteAllBytes($bitfit, $bytes)
+    # Afbeeldingen: een open (oudere) BitFit kan ze vasthouden; dan blijft het bestaande bestand staan
     foreach ($n in @('BitFit-logo-zonder-punten.png', 'BitFit.ico', 'vitall-it-logo.png')) {
-        [IO.File]::WriteAllBytes((Join-Path $doel $n), $wc.DownloadData("${basis}$n$q"))
+        $data = $wc.DownloadData("${basis}$n$q")
+        try { [IO.File]::WriteAllBytes((Join-Path $doel $n), $data) }
+        catch { if (-not (Test-Path -LiteralPath (Join-Path $doel $n))) { throw } }
     }
 
     # Kopieen van heel oude versies opruimen

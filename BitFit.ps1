@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.15 (13-12-2026) - VitAll IT
+    BitFit 2.16 (13-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.15'
+$script:versie = '2.16'
 $script:versieDatum = '13-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -3476,7 +3476,13 @@ $kop.Controls.Add($kopLijn)
 # Logo met springende stippen (om beurten, zoals het Alias-logo)
 $script:logoBeeld = $null
 $logoPad = Join-Path $script:map 'BitFit-logo-zonder-punten.png'
-if (Test-Path -LiteralPath $logoPad) { try { $script:logoBeeld = [System.Drawing.Image]::FromFile($logoPad) } catch { } }
+# Afbeeldingen via het geheugen laden: Image.FromFile houdt het bestand vast, waardoor
+# opnieuw installeren of bijwerken het niet kan vervangen zolang BitFit open staat.
+function Get-Beeld([string]$Pad) {
+    $ms = New-Object System.IO.MemoryStream(, [IO.File]::ReadAllBytes($Pad))
+    return [System.Drawing.Image]::FromStream($ms)
+}
+if (Test-Path -LiteralPath $logoPad) { try { $script:logoBeeld = Get-Beeld $logoPad } catch { } }
 $script:sprongKf = @(@(0.0, 0.0), @(0.74, 0.0), @(0.79, -0.32), @(0.84, 0.0), @(0.88, -0.12), @(0.92, 0.0), @(1.0, 0.0))
 function Get-Sprong([double]$f) {
     for ($i = 0; $i -lt 6; $i++) {
@@ -3810,7 +3816,7 @@ if (Test-Path -LiteralPath $vitallPad) {
     $vitallLogo.Dock = 'Fill'
     $vitallLogo.SizeMode = 'Zoom'
     $vitallLogo.BackColor = $script:kWit
-    try { $vitallLogo.Image = [System.Drawing.Image]::FromFile($vitallPad) } catch { }
+    try { $vitallLogo.Image = Get-Beeld $vitallPad } catch { }
     $vitallVlak.Controls.Add($vitallLogo)
     $versieRij.Controls.Add($vitallVlak)
 } else {
