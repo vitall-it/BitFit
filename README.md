@@ -9,6 +9,8 @@ Bijwerken, opruimen en versnellen van Windows-pc's, in één venster.
 
 ```
 [Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/vitall-it/BitFit/main/installeren.ps1 | iex
+
+![Zo ziet BitFit eruit](schermafbeelding.png)
 ```
 
 BitFit staat daarna op het bureaublad en in het Startmenu, en werkt zichzelf automatisch bij.
