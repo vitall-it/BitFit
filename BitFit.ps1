@@ -1,0 +1,4561 @@
+﻿#Requires -Version 5.1
+<#
+    BitFit 2.15 (13-12-2026) - VitAll IT
+    Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
+    Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
+
+    BitFit gebruikt alleen wat al op deze pc staat (Windows, PowerShell, winget, Microsoft Store,
+    Windows Update) en installeert zelf geen extra software, alleen nieuwe versies van BitFit.
+    Nieuwe versies komen van github.com/vitall-it/BitFit en worden alleen geplaatst als de
+    digitale handtekening van VitAll IT klopt.
+
+    Logboeken en herstelgegevens: Documenten\BitFit
+    Stille modus voor de geplande taak:  BitFit.ps1 -Bijwerken -Stil
+#>
+[CmdletBinding()]
+param(
+    [switch]$Bijwerken,
+    [switch]$Stil,
+    [switch]$GeenUpdate
+)
+
+$ErrorActionPreference = 'Continue'
+$script:versie = '2.15'
+$script:versieDatum = '13-12-2026'
+$script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
+$script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+# ------------------------------------------------------------------ als administrator starten
+$script:isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $script:isAdmin -and $PSCommandPath) {
+    $extra = ''
+    if ($Bijwerken) { $extra += ' -Bijwerken' }
+    if ($Stil) { $extra += ' -Stil' }
+    if ($GeenUpdate) { $extra += ' -GeenUpdate' }
+    try {
+        Start-Process -FilePath $script:psExe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$extra"
+    } catch { }
+    exit
+}
+
+$script:stil = [bool]($Bijwerken -and $Stil)
+$script:geenUpdate = [bool]$GeenUpdate
+
+# Waar nieuwe versies staan, en de openbare sleutel waarmee BitFit hun handtekening controleert.
+# De sleutel wordt ingevuld bij het uitbrengen; staat hier nog de plaatshouder, dan werkt BitFit zichzelf niet bij.
+$script:updateBasis = 'https://raw.githubusercontent.com/vitall-it/BitFit/main/'
+$script:updateSleutel = '<RSAKeyValue><Modulus>zdmOwT85Rz2FA/p3nVR8t/dqkY7xQSg7cB0I+G6NkgwNt7UDs9C+jPDBOevTi2Xwy2NRRorn0mE4t3XnYjn24P2Bic7RWBRwMmx1T550fdiC6AtcWh0lkSYIw7EiXuHpwF7w1UggtxmpZzrIns7+h7BkDP6P5IfG/SyiL3OqVSi/VIKKhN5sP9Ia3rDO+Q9MxcARRqQbfSHY7fnB868wYBz72Xb1QqLYXK5j3GGP2qkfcVMrzOm55C6X/K/zBodnup3kkZVSttTQFDaPkHpRieu8D8/JrC03wYrTBGdUmir6soaOMCYfm0afDh/8G70SCh3YPLkkAOFM2sFn3IcJ8DKI7Eib3Kf+NNENwf5aKnWNCxKU14b+K7i70WQQ6w5HeXlvYZWGF0Uh68BL8n6U7VrpwAVTwRz6dtE8oGhl+hao1trybGmm6g8IwqFe49R+oWVAYUqF9YlNKPLRZu/0SzTbvf4Aar/Rj1GeYaqmVHBOmP5cjN6K+lcKDxR+6wrB</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
+$script:startBijwerken = [bool]$Bijwerken
+$script:map  = $PSScriptRoot
+if (-not $script:map) { $script:map = Split-Path -Parent $PSCommandPath }
+
+# ------------------------------------------------------------------ andere BitFit-vensters sluiten
+# Er mag maar een BitFit tegelijk draaien. Een nieuw venster sluit oudere vensters af.
+# De wekelijkse stille run wordt niet onderbroken (dat kan een installatie half laten) en
+# sluit zelf geen open venster; draait er al een stille run, dan stopt de nieuwe meteen.
+$script:afgesloten = @()
+try {
+    $ik = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+    $anderen = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction Stop |
+        Where-Object { $_.ProcessId -ne $PID -and $_.ProcessId -ne $ik.ParentProcessId -and [string]$_.CommandLine -match '\\BitFit\.ps1' })
+    if ($Stil) {
+        if (@($anderen | Where-Object { [string]$_.CommandLine -match '-Stil\b' }).Count) { exit }
+        $anderen = @()
+    }
+    foreach ($p in $anderen) {
+        if ([string]$p.CommandLine -match '-Stil\b') { continue }
+        try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $script:afgesloten += $p.ProcessId } catch { }
+    }
+} catch { }
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+# ------------------------------------------------------------------ hulpfuncties zonder gecompileerde code
+# Bewust geen Add-Type: Smart App Control blokkeert DLL's die tijdens het draaien worden gemaakt.
+Add-Type -AssemblyName Microsoft.VisualBasic   # ondertekend onderdeel van Windows, wordt alleen geladen
+
+# Paneel zonder flikkeren, voor het logo, de grafieken en de voortgangsbalken
+function New-GladPaneel {
+    $p = New-Object System.Windows.Forms.Panel
+    $vlag = [System.Reflection.BindingFlags]'Instance,NonPublic'
+    try {
+        [System.Windows.Forms.Control].GetProperty('DoubleBuffered', $vlag).SetValue($p, $true, $null)
+        $stijl = [System.Windows.Forms.ControlStyles]'UserPaint,AllPaintingInWmPaint,OptimizedDoubleBuffer,ResizeRedraw'
+        [void][System.Windows.Forms.Control].GetMethod('SetStyle', $vlag).Invoke($p, @($stijl, $true))
+    } catch { }
+    return $p
+}
+
+# ------------------------------------------------------------------ werkmap en logboek
+$script:werkMap = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'BitFit'
+New-Item -ItemType Directory -Path $script:werkMap -Force | Out-Null
+$script:stempel    = Get-Date -Format 'yyyyMMdd-HHmmss'
+$script:logBestand = Join-Path $script:werkMap ("logboek-{0}{1}.txt" -f $script:stempel, $(if ($script:stil) { '-wekelijks' } else { '' }))
+$script:herstelMappen = @($script:werkMap, (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Windows-versnellen'))
+
+$script:bezig = $false            # er loopt een analyse of een uitvoering: knoppen dicht
+$script:uitvoeren = $false        # er loopt een uitvoering
+$script:programmatisch = $false   # vinkjes worden door het script gezet
+$script:stopGevraagd = $false
+$script:herstartNodig = $false
+$script:herstartReden = New-Object System.Collections.Generic.List[string]
+$script:HerstelInfo = New-Object System.Collections.Generic.List[object]
+$script:form = $null
+$script:scanModule = $null
+$script:huidigeTaak = $null
+$script:faseTekst = ''
+$script:actieStart = $null
+$script:runStart = $null
+$script:runTotaal = 0
+$script:runKlaar = 0
+$script:runOk = 0
+$script:runFout = 0
+$script:vorigeRun = ''
+
+trap {
+    try { Add-Content -LiteralPath $script:logBestand -Value "FOUT: $_ (regel $($_.InvocationInfo.ScriptLineNumber))" -Encoding UTF8 } catch { }
+    if (-not $script:stil) {
+        [void][System.Windows.Forms.MessageBox]::Show(
+            ("Er ging iets mis:`r`n{0}`r`n`r`nRegel {1}. Logboek: {2}" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber, $script:logBestand), 'BitFit')
+    }
+    break
+}
+
+# ================================================================== algemene hulpfuncties
+function Write-Log([string]$Tekst = '') {
+    try { Add-Content -LiteralPath $script:logBestand -Value ("{0:HH:mm:ss}  {1}" -f (Get-Date), $Tekst) -Encoding UTF8 } catch { }
+}
+
+function Update-Scherm { [System.Windows.Forms.Application]::DoEvents() }
+
+function Wait-Even([double]$Seconden) {
+    $eind = (Get-Date).AddSeconds($Seconden)
+    do { Update-Scherm; Start-Sleep -Milliseconds 20 } while ((Get-Date) -lt $eind)
+}
+
+function Format-Grootte([double]$Bytes) {
+    if ([Math]::Abs($Bytes) -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }
+    if ([Math]::Abs($Bytes) -ge 1MB) { return ('{0:N0} MB' -f ($Bytes / 1MB)) }
+    return ('{0:N0} KB' -f ($Bytes / 1KB))
+}
+
+function Format-Duur($Duur) {
+    if ($null -eq $Duur) { return '' }
+    $ts = [TimeSpan]$Duur
+    if ($ts.TotalHours -ge 1) { return ('{0}:{1:mm}:{1:ss}' -f [Math]::Floor($ts.TotalHours), $ts) }
+    return ('{0}:{1:ss}' -f [Math]::Floor($ts.TotalMinutes), $ts)
+}
+
+function Get-VrijeRuimte {
+    try { return [double](New-Object IO.DriveInfo $env:SystemDrive).AvailableFreeSpace } catch { return [double]0 }
+}
+
+function Get-DownloadsMap {
+    try {
+        $pad = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+        if ($pad -and (Test-Path -LiteralPath $pad)) { return $pad }
+    } catch { }
+    return (Join-Path $env:USERPROFILE 'Downloads')
+}
+
+function Show-Melding([string]$Tekst, [string]$Icoon = 'Information') {
+    Write-Log "Melding: $($Tekst -replace "`r?`n", ' | ')"
+    if ($script:stil) { return }
+    [void][System.Windows.Forms.MessageBox]::Show($script:form, $Tekst, 'BitFit',
+        [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]$Icoon)
+}
+
+function Show-Vraag([string]$Tekst, [string]$Icoon = 'Question') {
+    if ($script:stil) { Write-Log "Vraag (stil, antwoord nee): $($Tekst -replace "`r?`n", ' | ')"; return $false }
+    $r = [System.Windows.Forms.MessageBox]::Show($script:form, $Tekst, 'BitFit',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]$Icoon)
+    return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
+}
+
+function Show-Toast([string]$Titel, [string]$Tekst) {
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+        $t = [Security.SecurityElement]::Escape($Titel)
+        $b = [Security.SecurityElement]::Escape($Tekst)
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+        $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+    } catch { }
+}
+
+# Statusregel: tijdens een uitvoering in het voortgangsblok, tijdens een analyse bij het onderdeel
+function Set-Status([string]$Tekst, [int]$Procent = -1) {
+    if ($script:uitvoeren) {
+        $script:faseTekst = $Tekst
+    } elseif ($script:scanModule -and $script:scanModule.InfoLabel) {
+        $script:scanModule.InfoLabel.Text = $(if ($Procent -ge 0) { '{0}  ({1}%)' -f $Tekst, $Procent } else { $Tekst })
+        $script:scanModule.InfoLabel.ForeColor = $script:kPetrol
+    }
+    if ($script:stil) { Write-Log $Tekst }
+    Update-Voortgang
+    Update-Scherm
+}
+
+function Invoke-OpAchtergrond {
+    # Draait langzame opdrachten op de achtergrond, zodat het venster blijft reageren.
+    # Met een tijdslimiet: antwoordt Windows niet, dan gaat BitFit verder in plaats van eindeloos te wachten.
+    param([scriptblock]$Blok, [object[]]$Argumenten = @(), [double]$MaxMinuten = 60, [switch]$Stopbaar)
+    $rs = New-Werkruimte
+    $t = Start-InWerkruimte $rs $Blok $Argumenten
+    $eind = (Get-Date).AddMinutes($MaxMinuten)
+    while (-not $t.Handle.IsCompleted) {
+        if ((Get-Date) -gt $eind) {
+            try { [void]$t.PS.BeginStop($null, $null) } catch { }
+            Write-Log "Achtergrondtaak na $MaxMinuten minuten afgebroken."
+            throw "Windows reageerde na $MaxMinuten minuten nog niet; BitFit heeft het afgebroken."
+        }
+        if ($Stopbaar -and $script:stopGevraagd) {
+            try { [void]$t.PS.BeginStop($null, $null) } catch { }
+            throw 'Gestopt op jouw verzoek.'
+        }
+        Wait-Even 0.3
+    }
+    $r = Receive-Werkruimte $t
+    try { $rs.Dispose() } catch { }
+    if ($r.Fout) { throw $r.Fout }
+    return $r.Uit
+}
+
+# Runspaces: draaien in hetzelfde proces op een eigen thread. Windows Update houdt zo zijn
+# zoekresultaten vast tussen zoeken, downloaden en installeren.
+function New-Werkruimte([string]$Apartment = 'MTA') {
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = [System.Threading.ApartmentState]$Apartment
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+    $rs.Open()
+    return $rs
+}
+
+function Start-InWerkruimte($Werkruimte, [scriptblock]$Blok, [object[]]$Argumenten = @()) {
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $Werkruimte
+    [void]$ps.AddScript($Blok.ToString())
+    foreach ($a in $Argumenten) { [void]$ps.AddArgument($a) }
+    return @{ PS = $ps; Handle = $ps.BeginInvoke() }
+}
+
+function Receive-Werkruimte($Taak) {
+    # Geeft de uitvoer terug; gooit een fout als het script zelf een fout gooide
+    $uit = @(); $fout = $null
+    try {
+        $uit = @($Taak.PS.EndInvoke($Taak.Handle))
+        $f = @($Taak.PS.Streams.Error | Select-Object -First 1)
+        if ($f.Count) { $fout = $f[0].ToString() }
+    } catch {
+        $ex = $_.Exception
+        while ($ex.InnerException) { $ex = $ex.InnerException }
+        $fout = $ex.Message
+    } finally {
+        $Taak.PS.Dispose()
+    }
+    return [pscustomobject]@{ Uit = $uit; Fout = $fout }
+}
+
+# Kopieert functies uit dit script naar tekst die in een werkruimte kan draaien
+function Get-FunctieCode([string[]]$Namen) {
+    return (($Namen | ForEach-Object { "function $_ {`n$((Get-Command $_ -CommandType Function).Definition)`n}" }) -join "`n")
+}
+
+# Instellingen die BitFit onthoudt (Documenten\BitFit\instellingen.json)
+$script:instellingenPad = Join-Path $script:werkMap 'instellingen.json'
+$script:instellingen = @{ Grafieken = $false }
+try {
+    if (Test-Path -LiteralPath $script:instellingenPad) {
+        $geladen = Get-Content -LiteralPath $script:instellingenPad -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in $geladen.PSObject.Properties) { $script:instellingen[$p.Name] = $p.Value }
+    }
+} catch { }
+function Save-Instellingen {
+    try { ConvertTo-Json -InputObject $script:instellingen | Set-Content -LiteralPath $script:instellingenPad -Encoding UTF8 } catch { }
+}
+
+function Write-Opstart([string]$Wat) {
+    Write-Log ('Opstart: {0} na {1:N1} s' -f $Wat, $script:opstartKlok.Elapsed.TotalSeconds)
+}
+
+function Invoke-InWerkruimte($Werkruimte, [scriptblock]$Blok, [object[]]$Argumenten = @()) {
+    $t = Start-InWerkruimte $Werkruimte $Blok $Argumenten
+    while (-not $t.Handle.IsCompleted) { Wait-Even 0.2 }
+    return (Receive-Werkruimte $t)
+}
+
+# ================================================================== huisstijl VitAll IT
+function Get-Kleur([string]$Hex) { [System.Drawing.ColorTranslator]::FromHtml($Hex) }
+$script:kDonkerblauw = Get-Kleur '#1E439B'
+$script:kDonkerder   = Get-Kleur '#16337A'
+$script:kZijActief   = Get-Kleur '#2D55B3'
+$script:kZijHover    = Get-Kleur '#264CA8'
+$script:kPetrol      = Get-Kleur '#38839E'
+$script:kMint        = Get-Kleur '#84CFC5'
+$script:kLichtblauw  = Get-Kleur '#5EC7F2'
+$script:kHelderblauw = Get-Kleur '#00A4E0'
+$script:kOranje      = Get-Kleur '#FF7F27'
+$script:kTekst       = Get-Kleur '#14213D'
+$script:kZacht       = Get-Kleur '#3F4B5E'
+$script:kLijn        = Get-Kleur '#DCE4EC'
+$script:kTintBlauw   = Get-Kleur '#E8F6FD'
+$script:kTintMint    = Get-Kleur '#EDF8F6'
+$script:kLetOp       = [System.Drawing.Color]::FromArgb(255, 244, 205)
+$script:kHoog        = [System.Drawing.Color]::Firebrick
+$script:kMiddel      = [System.Drawing.Color]::DarkOrange
+$script:kGrijs       = [System.Drawing.Color]::Gray
+$script:kGroen       = [System.Drawing.Color]::ForestGreen
+$script:kWit         = [System.Drawing.Color]::White
+$script:kUit         = Get-Kleur '#C9D2DC'
+$script:kUitTekst    = Get-Kleur '#6B7686'
+$script:wachtendeStart = $null
+
+$script:fNormaal = New-Object System.Drawing.Font('Segoe UI', 9)
+$script:fVet     = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$script:fLijst   = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$script:fKlein   = New-Object System.Drawing.Font('Segoe UI', 8.25)
+$script:fKop     = New-Object System.Drawing.Font('Segoe UI Semibold', 14)
+$script:fTegel   = New-Object System.Drawing.Font('Segoe UI Semibold', 10.5)
+$script:fKnop    = New-Object System.Drawing.Font('Segoe UI Semibold', 10)
+$script:fGroot   = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
+
+# ================================================================== onderdelen en taken
+# Een onderdeel (module) heeft een lijst taken. Een taak is één regel met een vinkje.
+function New-Module([string]$Sleutel, [string]$Naam, [int]$Nr, [string]$Uitleg, [string[]]$Kolommen, [int[]]$Breedtes) {
+    return [pscustomobject]@{
+        Sleutel = $Sleutel; Naam = $Naam; Nr = $Nr; Uitleg = $Uitleg
+        Kolommen = $Kolommen; Breedtes = $Breedtes
+        Taken = New-Object System.Collections.Generic.List[object]
+        Groepen = @()                 # @( @('sleutel', 'Naam van de groep'), ... )
+        Filter = { param($t) $true }
+        Sorteer = $null               # scriptblock: param($taken) -> gesorteerde taken
+        Legenda = ''
+        Info = ''
+        Scannen = $false
+        Gescand = $false
+        Na = $null                    # scriptblock na uitvoeren: param($taken)
+        Aantal = 0
+        Pictogram = $null
+        Hover = $false
+        # schermonderdelen
+        Paneel = $null; Lv = $null; InfoLabel = $null; DetTitel = $null; DetTekst = $null
+        KnopOpenen = $null; KnopUitvoeren = $null; Knoppen = @(); ZijItem = $null
+        DetPaneel = $null; OpenPaneel = $null; OpenZichtbaar = $false; VernieuwKnop = $null; PictogramBron = $null
+        Snelkoppeling = $Naam; Extra = @{}
+    }
+}
+
+function New-Taak {
+    param(
+        $Module, [string]$Groep, [string]$Titel, [string]$Toelichting = '', [string[]]$Kolommen = @(),
+        [scriptblock]$Actie = $null, $Data = $null, [bool]$Gekozen = $false,
+        [scriptblock]$Openen = $null, [string]$OpenenTekst = 'Openen',
+        [object[]]$Kleuren = @(), $Achtergrond = $null, [string]$Kop = '', $Grijs = $null
+    )
+    $Module.Taken.Add([pscustomobject]@{
+        Module = $Module; Groep = $Groep; Titel = $Titel; Toelichting = $Toelichting; Kolommen = $Kolommen
+        Actie = $Actie; Data = $Data; KanUitvoeren = [bool]$Actie; Gekozen = ($Gekozen -and [bool]$Actie)
+        Openen = $Openen; OpenenTekst = $OpenenTekst; Kleuren = $Kleuren; Achtergrond = $Achtergrond
+        Kop = $Kop; Grijs = $(if ($null -ne $Grijs) { [bool]$Grijs } else { -not [bool]$Actie })
+        Status = ''; Resultaat = ''; Duur = $null; Item = $null
+    })
+}
+
+function Get-GekozenTaken($Module) {
+    return @($Module.Taken | Where-Object { $_.Gekozen -and $_.KanUitvoeren -and $_.Status -ne 'Gedaan' })
+}
+
+function Set-ItemOpmaak($Item) {
+    $t = $Item.Tag
+    $n = $Item.SubItems.Count
+    for ($k = 0; $k -lt $n; $k++) {
+        $Item.SubItems[$k].ForeColor = $(if ($t.Grijs) { $script:kGrijs } else { $script:kTekst })
+        $Item.SubItems[$k].Font = $script:fLijst
+        $Item.SubItems[$k].BackColor = $(if ($t.Achtergrond) { $t.Achtergrond } else { [System.Drawing.SystemColors]::Window })
+    }
+    foreach ($kl in $t.Kleuren) {
+        $kol = [int]$kl[0]
+        if ($kol -lt $n) {
+            $Item.SubItems[$kol].ForeColor = $kl[1]
+            if ($kl.Count -gt 2 -and $kl[2]) { $Item.SubItems[$kol].Font = $script:fVet }
+        }
+    }
+    $st = $n - 2
+    switch -Wildcard ($t.Status) {
+        'Gedaan'   { $Item.SubItems[$st].ForeColor = $script:kGroen }
+        'Mislukt'  { $Item.SubItems[$st].ForeColor = $script:kHoog; $Item.SubItems[$st].Font = $script:fVet }
+        'Bezig*'   { $Item.SubItems[$st].ForeColor = $script:kDonkerblauw; $Item.SubItems[$st].Font = $script:fVet }
+        'Wacht*'   { $Item.SubItems[$st].ForeColor = $script:kPetrol }
+    }
+}
+
+function Update-TaakItem($Taak) {
+    $it = $Taak.Item
+    if (-not $it -or -not $it.ListView) { return }
+    $n = $it.SubItems.Count
+    $it.SubItems[$n - 2].Text = $Taak.Status
+    $it.SubItems[$n - 1].Text = $(if ($Taak.Duur) { Format-Duur $Taak.Duur } else { '' })
+    Set-ItemOpmaak $it
+}
+
+function Set-Gekozen($Taak, [bool]$Aan) {
+    if ($Aan -and (-not $Taak.KanUitvoeren -or $Taak.Status -eq 'Gedaan')) { return }
+    $Taak.Gekozen = $Aan
+    if ($Taak.Item -and $Taak.Item.ListView) {
+        $script:programmatisch = $true
+        $Taak.Item.Checked = $Aan
+        $script:programmatisch = $false
+    }
+}
+
+function Update-ModuleLijst($Module) {
+    foreach ($t in $Module.Taken) { $t.Item = $null }
+    $lv = $Module.Lv
+    if (-not $lv) { Update-Tellers; return }
+    $script:programmatisch = $true
+    $lv.BeginUpdate()
+    try {
+        $lv.Items.Clear()
+        $lv.Groups.Clear()
+        $filter = $Module.Filter
+        $taken = @($Module.Taken | Where-Object { & $filter $_ })
+        if ($Module.Sorteer) { $taken = @(& $Module.Sorteer $taken) }
+        $groepen = @{}
+        foreach ($g in $Module.Groepen) {
+            $sleutel = $g[0]
+            $aantal = @($taken | Where-Object { $_.Groep -eq $sleutel }).Count
+            if ($aantal -eq 0) { continue }
+            $grp = New-Object System.Windows.Forms.ListViewGroup($sleutel, ('{0}  ({1})' -f $g[1], $aantal))
+            [void]$lv.Groups.Add($grp)
+            $groepen[$sleutel] = $grp
+        }
+        $items = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+        foreach ($t in $taken) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$t.Titel)
+            $it.UseItemStyleForSubItems = $false
+            foreach ($k in $t.Kolommen) { [void]$it.SubItems.Add([string]$k) }
+            for ($k = $t.Kolommen.Count; $k -lt ($Module.Kolommen.Count - 3); $k++) { [void]$it.SubItems.Add('') }
+            [void]$it.SubItems.Add([string]$t.Status)
+            [void]$it.SubItems.Add($(if ($t.Duur) { Format-Duur $t.Duur } else { '' }))
+            if ($groepen.ContainsKey($t.Groep)) { $it.Group = $groepen[$t.Groep] }
+            $it.Tag = $t
+            $it.Checked = [bool]$t.Gekozen
+            $t.Item = $it
+            Set-ItemOpmaak $it
+            $items.Add($it)
+        }
+        if ($items.Count -gt 0) { $lv.Items.AddRange($items.ToArray()) }
+    } finally {
+        $lv.EndUpdate()
+        $script:programmatisch = $false
+    }
+    Hide-AdviesVinkjes $Module
+    Show-Details $Module $null
+    Update-Tellers
+}
+
+# Regels die BitFit niet kan uitvoeren (adviezen, zoals hardware-upgrades) krijgen geen selectievakje.
+# StateImageIndex -1 = geen afbeelding; dat werkt alleen als de lijst al op het scherm bestaat.
+function Hide-AdviesVinkjes($Module) {
+    $lv = $Module.Lv
+    if (-not $lv -or -not $lv.IsHandleCreated) { return }
+    $script:programmatisch = $true
+    try {
+        foreach ($it in $lv.Items) {
+            if (-not $it.Tag.KanUitvoeren) { try { $it.StateImageIndex = -1 } catch { } }
+        }
+    } finally { $script:programmatisch = $false }
+}
+
+# Het uitlegveld groeit mee met de tekst, zodat je niet hoeft te scrollen
+function Set-DetailsHoogte($Module) {
+    $det = $Module.DetPaneel
+    if (-not $det -or -not $Module.Paneel) { return }
+    # Niet KnopOpenen.Visible lezen: dat is false zolang het paneel eromheen verborgen is,
+    # waardoor de knop nooit meer terugkwam. De gewenste stand staat in OpenZichtbaar.
+    $Module.OpenPaneel.Visible = [bool]$Module.OpenZichtbaar
+    $Module.KnopOpenen.Visible = [bool]$Module.OpenZichtbaar
+    $openBreed = $(if ($Module.OpenZichtbaar) { $Module.OpenPaneel.Width } else { 0 })
+    $breed = $det.ClientSize.Width - $openBreed - 12
+    if ($breed -lt 150) { return }
+    $vlag = [System.Windows.Forms.TextFormatFlags]'WordBreak, TextBoxControl'
+    $maat = [System.Windows.Forms.TextRenderer]::MeasureText([string]$Module.DetTekst.Text, $Module.DetTekst.Font, (New-Object System.Drawing.Size($breed, 100000)), $vlag)
+    $nodig = $maat.Height + $Module.DetTitel.Height + $det.Padding.Vertical + [int]($Module.DetTekst.Font.Height * 1.2)
+    $max = [int]($Module.Paneel.ClientSize.Height * 0.6)
+    $min = [int]($Module.DetTekst.Font.Height * 4)
+    $det.Height = [Math]::Max($min, [Math]::Min($max, $nodig))
+    $Module.DetTekst.ScrollBars = $(if ($nodig -gt $max) { 'Vertical' } else { 'None' })
+}
+
+# Regels die met ⚠ beginnen rood en vet maken (alleen in een RichTextBox)
+function Set-WaarschuwingRood($Vak) {
+    if ($Vak -isnot [System.Windows.Forms.RichTextBox]) { return }
+    if (-not $script:fDetVet) { $script:fDetVet = New-Object System.Drawing.Font($Vak.Font, [System.Drawing.FontStyle]::Bold) }
+    $pos = 0
+    foreach ($regel in $Vak.Lines) {
+        if ($regel.StartsWith([string][char]0x26A0)) {
+            $Vak.Select($pos, $regel.Length)
+            $Vak.SelectionColor = $script:kHoog
+            $Vak.SelectionFont = $script:fDetVet
+        }
+        $pos += $regel.Length + 1
+    }
+    $Vak.Select(0, 0)
+}
+
+function Show-Details($Module, $Taak) {
+    if (-not $Module.DetTitel) { return }
+    if (-not $Taak) {
+        $Module.DetTitel.Text = 'Klik op een regel voor uitleg'
+        $Module.DetTekst.Text = $Module.Legenda
+        $Module.OpenZichtbaar = $false
+        Set-DetailsHoogte $Module
+        return
+    }
+    $Module.DetTitel.Text = ([string]$Taak.Titel).Trim().TrimStart([char]0x21B3).Trim()
+    $tekst = ''
+    if ($Taak.Kop) { $tekst = "$($Taak.Kop)`r`n`r`n" }
+    $tekst += $Taak.Toelichting
+    if ($Taak.Resultaat) { $tekst += "`r`n`r`nResultaat: $($Taak.Resultaat)" }
+    if ($Taak.Duur) { $tekst += "`r`nDuur: $(Format-Duur $Taak.Duur)" }
+    $Module.DetTekst.Text = $tekst
+    Set-WaarschuwingRood $Module.DetTekst
+    $Module.OpenZichtbaar = [bool]$Taak.Openen
+    if ($Taak.Openen) { $Module.KnopOpenen.Text = $Taak.OpenenTekst }
+    Set-DetailsHoogte $Module
+}
+
+function Update-Tellers {
+    $totaal = 0
+    $delen = @()
+    foreach ($mod in $script:modules) {
+        $n = @(Get-GekozenTaken $mod).Count
+        $mod.Aantal = $n
+        $totaal += $n
+        if ($n -gt 0) { $delen += ('{0}: {1}' -f $mod.Naam, $n) }
+        if ($mod.KnopUitvoeren) {
+            $mod.KnopUitvoeren.Text = "Alleen dit onderdeel uitvoeren ($n)"
+            $mod.KnopUitvoeren.Enabled = ($n -gt 0 -and -not $script:uitvoeren -and -not $script:wachtendeStart)
+        }
+        foreach ($k in $mod.Knoppen) { $k.Enabled = -not $script:bezig -and -not $mod.Scannen }
+        if ($mod.VernieuwKnop) { $mod.VernieuwKnop.Invalidate() }
+        if ($mod.ZijItem) { $mod.ZijItem.Invalidate() }
+    }
+    $script:totaalGekozen = $totaal
+    $script:gekozenTekst = $(if ($delen) { 'Aangevinkt: ' + ($delen -join '   ·   ') } else { 'Nog niets aangevinkt. Vink per onderdeel aan wat mag gebeuren.' })
+    if ($script:knopStart) {
+        if ($script:wachtendeStart) {
+            $script:knopStart.Text = 'Start zodra BitFit klaar is'
+            $script:knopStart.Enabled = $false
+        } else {
+            $script:knopStart.Text = "Alles starten ($totaal)"
+            $script:knopStart.Enabled = ($totaal -gt 0 -and -not $script:uitvoeren)
+        }
+    }
+    Update-Voortgang
+}
+
+function Get-ZijStatus($Module) {
+    if ($script:uitvoeren -and $script:huidigeTaak -and $script:huidigeTaak.Module -eq $Module) { return 'Bezig...' }
+    if ($Module.Scannen) { return 'Bezig met zoeken...' }
+    if (-not $Module.Gescand) { return 'Nog niet bekeken' }
+    $gedaan = @($Module.Taken | Where-Object { $_.Status -eq 'Gedaan' }).Count
+    $tekst = '{0} aangevinkt' -f $Module.Aantal
+    if ($gedaan -gt 0) { $tekst += ", $gedaan gedaan" }
+    return $tekst
+}
+
+function Set-Bezig([bool]$Aan) {
+    $script:bezig = $Aan
+    if ($script:form) {
+        $script:form.Cursor = $(if ($Aan -and -not $script:uitvoeren) { [System.Windows.Forms.Cursors]::AppStarting } else { [System.Windows.Forms.Cursors]::Default })
+    }
+    Update-Tellers
+}
+
+# ------------------------------------------------------------------ hardware in drie regels
+function Get-HardwareInfo {
+    $r = @('', '', '')
+    try {
+        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $cs  = Get-CimInstance Win32_ComputerSystem
+        $os  = Get-CimInstance Win32_OperatingSystem
+        $mods = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+        $ram = [double]($mods | Measure-Object Capacity -Sum).Sum
+        if ($ram -le 0) { $ram = [double]$cs.TotalPhysicalMemory }
+        $snelheid = ($mods | Where-Object { $_.Speed } | Select-Object -First 1).Speed
+        $r[0] = '{0}  ·  {1} kernen, {2} threads' -f ([string]$cpu.Name).Trim(), $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors
+        $schijf = ''
+        try {
+            $part = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
+            $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
+            if ($pd) {
+                $soort = [string]$pd.MediaType
+                if ($soort -notin 'HDD', 'SSD' -and [string]$pd.BusType -eq 'NVMe') { $soort = 'SSD' }
+                $schijf = '{0} ({1}, {2})' -f ([string]$pd.FriendlyName).Trim(), $soort, (Format-Grootte ([double]$pd.Size))
+            }
+        } catch { }
+        $di = New-Object IO.DriveInfo $env:SystemDrive
+        $r[1] = '{0:N0} GB geheugen{1}  ·  {2}  ·  {3} {4} vrij' -f ($ram / 1GB), $(if ($snelheid) { " ($snelheid MHz)" } else { '' }), $schijf, $env:SystemDrive, (Format-Grootte $di.AvailableFreeSpace)
+        $versie = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion
+        $uptime = (Get-Date) - $os.LastBootUpTime
+        $r[2] = '{0} {1} (build {2})  ·  {3} {4}  ·  aan sinds {5:N0} dag(en)' -f ([string]$os.Caption -replace '^Microsoft\s+', ''), $versie, $os.BuildNumber, ([string]$cs.Manufacturer).Trim(), ([string]$cs.Model).Trim(), [Math]::Floor($uptime.TotalDays)
+    } catch {
+        $r[0] = 'Hardware kon niet worden gelezen.'
+    }
+    return $r
+}
+
+# Worden in het venster vervangen; in de stille modus doen ze niets
+function Update-Voortgang { }
+function Show-Module($Module) { }
+
+function Invoke-Veilig([scriptblock]$Blok) {
+    try { & $Blok } catch {
+        Write-Log "FOUT: $_"
+        $script:uitvoeren = $false
+        Set-Bezig $false
+        Show-Melding ("Er ging iets mis:`r`n{0}`r`n`r`nLogboek: {1}" -f $_.Exception.Message, $script:logBestand) 'Error'
+    }
+}
+
+# ================================================================== onderdeel 1: Software verwijderen
+$script:modVerwijderen = New-Module 'verwijderen' 'Software verwijderen' 1 `
+    'Vink aan welke programma''s en apps weg mogen. Gele regels: eerst even nadenken.' `
+    @('Naam', 'Uitgever', 'Versie', 'MB', 'Datum', 'Let op', 'Status', 'Tijd') `
+    @(300, 170, 100, 60, 82, 200, 80, 56)
+$script:modVerwijderen.PictogramBron = '%SystemRoot%\System32\appwiz.cpl,0'
+$script:modVerwijderen.Groepen = @(@('Programma', 'Programma''s'), @('Store-app', 'Store-apps (Microsoft Store)'))
+$script:modVerwijderen.Legenda = "Vink aan wat weg mag en klik op Alleen dit onderdeel uitvoeren, of op Alles starten.`r`n`r`n" +
+    "Bij een programma opent zijn eigen verwijderprogramma; volg de stappen daarin. Met 'Stil verwijderen' gebeurt het waar mogelijk zonder vragen.`r`n" +
+    "Gele regels zijn runtimes, drivers, beveiliging, Windows-onderdelen of fabrikant-software: die kun je verwijderen, maar denk eerst na.`r`n" +
+    "Klik op een kolomkop om te sorteren."
+$script:zoekTekst = ''
+$script:toonStore = $true
+$script:stilVerwijderen = $false
+$script:swSorteerVeld = 'Naam'
+$script:swSorteerAflopend = $false
+
+$script:modVerwijderen.Filter = {
+    param($t)
+    if (-not $script:toonStore -and $t.Data.Type -eq 'Store-app') { return $false }
+    $z = $script:zoekTekst
+    if (-not $z) { return $true }
+    return (([string]$t.Data.Naam).IndexOf($z, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            ([string]$t.Data.Uitgever).IndexOf($z, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+}
+$script:modVerwijderen.Sorteer = {
+    param($taken)
+    $veld = $script:swSorteerVeld
+    $taken | Sort-Object -Property @{ Expression = { $_.Data.$veld }; Descending = $script:swSorteerAflopend }, @{ Expression = { $_.Data.Naam } }
+}
+
+# Software waar je eerst over na moet denken (wordt geel gemarkeerd)
+$script:letOpRegels = @(
+    @('runtime: andere software heeft dit nodig', '\bVisual C\+\+|\.NET\b|\bRuntime\b|WebView2|\bVCLibs\b|UI\.Xaml|DirectX|\bJava\b'),
+    @('driver of hardware', '\bdriver|stuurprogramma|chipset|firmware|Qualcomm|Snapdragon|Adreno|Realtek|\bIntel\b|\bAMD\b|Advanced Micro Devices|Radeon|Synaptics|\bELAN\b|Dolby|Bluetooth|Touchpad|Waves'),
+    @('beveiliging of netwerk', 'KPN Veilig|F-Secure|NordVPN|Tailscale|Defender|BitLocker'),
+    @('onderdeel van Windows', 'Microsoft Edge|Microsoft Store|App Installer|DesktopAppInstaller|Windows Terminal|PowerShell|OneDrive|Update Health|PC Health|\bWindows\b'),
+    @('fabrikant-software: eerst nagaan', 'Lenovo|Vantage|ASUS|Armoury')
+)
+
+function Get-LetOp([string]$naam, [string]$uitgever) {
+    $tekst = "$naam $uitgever"
+    foreach ($regel in $script:letOpRegels) {
+        if ($tekst -match $regel[1]) { return $regel[0] }
+    }
+    return ''
+}
+
+# --- Lijst met software ophalen ---
+function Get-Software {
+    $lijst = New-Object System.Collections.Generic.List[object]
+    $gezien = @{}
+    $bronnen = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    foreach ($bron in $bronnen) {
+        if (-not (Test-Path -LiteralPath $bron)) { continue }
+        foreach ($sleutel in Get-ChildItem -LiteralPath $bron -ErrorAction SilentlyContinue) {
+            $p = Get-ItemProperty -LiteralPath $sleutel.PSPath -ErrorAction SilentlyContinue
+            if (-not $p) { continue }
+            if (-not $p.DisplayName) { continue }
+            if (-not ($p.UninstallString -or $p.QuietUninstallString)) { continue }
+            if ($p.SystemComponent -eq 1) { continue }
+            if ($p.ParentKeyName) { continue }
+            if ($p.ReleaseType -in @('Update', 'Hotfix', 'Security Update')) { continue }
+
+            $naam = ([string]$p.DisplayName).Trim()
+            $dubbel = "$naam|$($p.DisplayVersion)"
+            if ($gezien.ContainsKey($dubbel)) { continue }
+            $gezien[$dubbel] = $true
+
+            $datum = $null
+            if ([string]$p.InstallDate -match '^\d{8}$') {
+                try { $datum = [datetime]::ParseExact([string]$p.InstallDate, 'yyyyMMdd', $null) } catch { }
+            }
+            $mb = $null
+            if ($p.EstimatedSize) { try { $mb = [math]::Round([double]$p.EstimatedSize / 1024, 1) } catch { } }
+
+            $lijst.Add([pscustomobject]@{
+                Naam           = $naam
+                Uitgever       = [string]$p.Publisher
+                Versie         = [string]$p.DisplayVersion
+                GrootteMB      = $mb
+                Datum          = $datum
+                Type           = 'Programma'
+                LetOp          = Get-LetOp $naam ([string]$p.Publisher)
+                Sleutel        = $sleutel.PSPath
+                Uninstall      = [string]$p.UninstallString
+                QuietUninstall = [string]$p.QuietUninstallString
+                InstallMap     = [string]$p.InstallLocation
+                IsMsi          = ($p.WindowsInstaller -eq 1)
+                MsiCode        = $sleutel.PSChildName
+                PakketNaam     = $null
+                PakketVolledig = $null
+            })
+        }
+        Update-Scherm
+    }
+
+    # Store-apps: alleen apps die in het Startmenu staan (geen onzichtbare onderdelen)
+    $startNamen = @{}
+    try {
+        foreach ($app in Get-StartApps) {
+            if ([string]$app.AppID -match '^([^!]+)!') {
+                $familie = $Matches[1]
+                if (-not $startNamen.ContainsKey($familie)) { $startNamen[$familie] = $app.Name }
+            }
+        }
+    } catch { }
+    foreach ($pak in Get-AppxPackage -ErrorAction SilentlyContinue) {
+        if ($pak.IsFramework -or $pak.NonRemovable -or $pak.IsResourcePackage) { continue }
+        if ([string]$pak.SignatureKind -ne 'Store') { continue }
+        if (-not $startNamen.ContainsKey($pak.PackageFamilyName)) { continue }
+        Update-Scherm
+        $naam = [string]$startNamen[$pak.PackageFamilyName]
+        $uitgever = ''
+        try {
+            $manifest = Join-Path ([string]$pak.InstallLocation) 'AppxManifest.xml'
+            $xml = New-Object System.Xml.XmlDocument
+            $xml.Load($manifest)
+            $weergaveNaam = [string]$xml.Package.Properties.PublisherDisplayName
+            if ($weergaveNaam -and $weergaveNaam -notmatch '^ms-resource:') { $uitgever = $weergaveNaam }
+        } catch { }
+        if (-not $uitgever) {
+            $uitgever = [string]$pak.Publisher
+            if ($uitgever -match 'CN=([^,]+)') { $uitgever = $Matches[1].Trim('"') }
+        }
+        $lijst.Add([pscustomobject]@{
+            Naam           = $naam
+            Uitgever       = $uitgever
+            Versie         = [string]$pak.Version
+            GrootteMB      = $null
+            Datum          = $null
+            Type           = 'Store-app'
+            LetOp          = Get-LetOp "$naam $($pak.Name)" $uitgever
+            Sleutel        = $null
+            Uninstall      = $null
+            QuietUninstall = $null
+            InstallMap     = $null
+            IsMsi          = $false
+            MsiCode        = $null
+            PakketNaam     = $pak.Name
+            PakketVolledig = $pak.PackageFullName
+            AppMap         = [string]$pak.InstallLocation
+            PakketFamilie  = [string]$pak.PackageFamilyName
+        })
+    }
+    return $lijst
+}
+
+# --- Verwijderen ---
+function Split-Opdracht([string]$opdracht) {
+    $opdracht = [Environment]::ExpandEnvironmentVariables($opdracht.Trim())
+    if ($opdracht.StartsWith('"')) {
+        $eind = $opdracht.IndexOf('"', 1)
+        if ($eind -gt 1) { return @($opdracht.Substring(1, $eind - 1), $opdracht.Substring($eind + 1).Trim()) }
+    }
+    $woorden = $opdracht -split '\s+', 2
+    if ($woorden[0] -notmatch '\\') {
+        $rest = ''
+        if ($woorden.Count -gt 1) { $rest = $woorden[1] }
+        return @($woorden[0], $rest)
+    }
+    $m = [regex]::Match($opdracht, '^(.+?\.(exe|cmd|bat|com))(\s+(.*))?$', 'IgnoreCase')
+    if ($m.Success) { return @($m.Groups[1].Value, $m.Groups[4].Value) }
+    return @($opdracht, '')
+}
+
+function Wait-OpProcessen([int]$hoofdId, [datetime]$start) {
+    # Wacht op het verwijderprogramma en op processen die het zelf start
+    # (veel verwijderprogramma's kopieren zich naar TEMP en stoppen meteen).
+    $negeer = @('msedge.exe', 'chrome.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'iexplore.exe', 'explorer.exe')
+    $wachtrij = New-Object System.Collections.Generic.Queue[int]
+    $wachtrij.Enqueue($hoofdId)
+    $gehad = @{}
+    while ($wachtrij.Count -gt 0) {
+        $id = $wachtrij.Dequeue()
+        if ($gehad.ContainsKey($id)) { continue }
+        $gehad[$id] = $true
+        while (Get-Process -Id $id -ErrorAction SilentlyContinue) { Wait-Even 0.3 }
+        $kinderen = Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $id" -ErrorAction SilentlyContinue
+        foreach ($k in $kinderen) {
+            if ($negeer -contains ([string]$k.Name).ToLower()) { continue }
+            if ($k.CreationDate -ge $start.AddSeconds(-2)) { $wachtrij.Enqueue([int]$k.ProcessId) }
+        }
+    }
+}
+
+function Start-Verwijderen($item, [bool]$stil) {
+    if ($item.Type -eq 'Store-app') {
+        try {
+            Remove-AppxPackage -Package $item.PakketVolledig -ErrorAction Stop
+            return @{ Code = 0; Opmerking = ''; Opdracht = "Remove-AppxPackage $($item.PakketVolledig)" }
+        } catch {
+            return @{ Code = -1; Opmerking = $_.Exception.Message; Opdracht = "Remove-AppxPackage $($item.PakketVolledig)" }
+        }
+    }
+
+    $msiCode = $null
+    if ($item.IsMsi -or $item.Uninstall -match 'msiexec') {
+        $m = [regex]::Match([string]$item.Uninstall, '\{[0-9A-Fa-f\-]{36}\}')
+        if ($m.Success) { $msiCode = $m.Value }
+        elseif ([string]$item.MsiCode -match '^\{[0-9A-Fa-f\-]{36}\}$') { $msiCode = $item.MsiCode }
+    }
+
+    if ($msiCode) {
+        $bestand = "$env:SystemRoot\System32\msiexec.exe"
+        $argumenten = "/x $msiCode /norestart"
+        if ($stil) { $argumenten += ' /qn' }
+    } elseif ($stil -and $item.QuietUninstall) {
+        $bestand, $argumenten = Split-Opdracht $item.QuietUninstall
+    } else {
+        $bestand, $argumenten = Split-Opdracht $item.Uninstall
+    }
+    $opdracht = "$bestand $argumenten".Trim()
+
+    $param = @{ FilePath = $bestand; PassThru = $true; ErrorAction = 'Stop' }
+    if ($argumenten) { $param.ArgumentList = $argumenten }
+    if ([IO.Path]::IsPathRooted($bestand) -and (Test-Path -LiteralPath $bestand)) {
+        $param.WorkingDirectory = Split-Path -Parent $bestand
+    }
+
+    $start = Get-Date
+    try {
+        $proc = Start-Process @param
+    } catch {
+        $fout = $_.Exception
+        $geblokkeerd = $false
+        $ex = $fout
+        while ($ex) {
+            if (($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 4551) -or
+                ($ex.Message -match 'toepassingsbeheer|Application Control|integrity policy')) { $geblokkeerd = $true }
+            $ex = $ex.InnerException
+        }
+        return @{ Code = -1; Opmerking = "kon niet starten: $($fout.Message)"; Opdracht = $opdracht; Geblokkeerd = $geblokkeerd }
+    }
+    if (-not $proc) { return @{ Code = 0; Opmerking = ''; Opdracht = $opdracht } }
+    try { $null = $proc.Handle } catch { }
+    Wait-OpProcessen $proc.Id $start
+    $code = $null
+    try { $proc.WaitForExit(); $code = $proc.ExitCode } catch { }
+    return @{ Code = $code; Opmerking = ''; Opdracht = $opdracht }
+}
+
+# --- Handmatig opruimen als Smart App Control het verwijderprogramma blokkeert ---
+function Get-ProgrammaMap($item) {
+    $map = [string]$item.InstallMap
+    if (-not $map -and $item.Uninstall) {
+        $bestand = (Split-Opdracht $item.Uninstall)[0]
+        if ([IO.Path]::IsPathRooted($bestand)) { $map = Split-Path -Parent $bestand }
+    }
+    if (-not $map) { return $null }
+    $map = [Environment]::ExpandEnvironmentVariables($map.Trim().Trim('"')).TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $map -PathType Container)) { return $null }
+    # Alleen een eigen map direct onder Program Files of AppData\Local\Programs, nooit hoger
+    $bases = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, ${env:ProgramFiles(Arm)}, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ }
+    $ouder = (Split-Path -Parent $map).TrimEnd('\')
+    foreach ($basis in $bases) {
+        if ($ouder -ieq $basis.TrimEnd('\')) { return $map }
+    }
+    return $null
+}
+
+function Invoke-HandmatigOpruimen($item, [string]$map) {
+    $gedaan = New-Object System.Collections.Generic.List[string]
+    $prefix = $map + '\'
+
+    # 1. Draaiende processen uit de map stoppen
+    foreach ($pr in Get-Process -ErrorAction SilentlyContinue) {
+        $pad = $null
+        try { $pad = $pr.Path } catch { }
+        if ($pad -and $pad.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            try { Stop-Process -Id $pr.Id -Force -ErrorAction Stop; $gedaan.Add("Proces gestopt: $($pr.Name)") }
+            catch { $gedaan.Add("Proces niet te stoppen: $($pr.Name)") }
+        }
+    }
+
+    # 2. Services uit de map
+    foreach ($svc in Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue) {
+        if ([string]$svc.PathName -and ([string]$svc.PathName).IndexOf($map, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            try { Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue } catch { }
+            & sc.exe delete $svc.Name | Out-Null
+            $gedaan.Add("Service verwijderd: $($svc.Name)")
+        }
+    }
+    Wait-Even 1
+
+    # 3. Geplande taken die iets uit de map starten
+    foreach ($taak in Get-ScheduledTask -ErrorAction SilentlyContinue) {
+        foreach ($actie in @($taak.Actions)) {
+            $exe = [Environment]::ExpandEnvironmentVariables([string]$actie.Execute).Trim('"')
+            if ($exe -and $exe.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                try {
+                    Unregister-ScheduledTask -TaskName $taak.TaskName -TaskPath $taak.TaskPath -Confirm:$false -ErrorAction Stop
+                    $gedaan.Add("Geplande taak verwijderd: $($taak.TaskPath)$($taak.TaskName)")
+                } catch { $gedaan.Add("Geplande taak niet te verwijderen: $($taak.TaskName)") }
+                break
+            }
+        }
+    }
+
+    # 4. Automatisch opstarten (Run-sleutels)
+    $runSleutels = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+    )
+    foreach ($rs in $runSleutels) {
+        if (-not (Test-Path -LiteralPath $rs)) { continue }
+        $sleutel = Get-Item -LiteralPath $rs
+        foreach ($naam in $sleutel.GetValueNames()) {
+            $waarde = [string]$sleutel.GetValue($naam)
+            if ($waarde -and $waarde.IndexOf($map, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Remove-ItemProperty -LiteralPath $rs -Name $naam -ErrorAction SilentlyContinue
+                $gedaan.Add("Opstartitem verwijderd: $naam")
+            }
+        }
+    }
+
+    # 5. Snelkoppelingen in Startmenu en op bureaublad
+    $shell = New-Object -ComObject WScript.Shell
+    $wortels = @(
+        [Environment]::GetFolderPath('CommonStartMenu'), [Environment]::GetFolderPath('StartMenu'),
+        [Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Desktop')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    $beschermd = @()
+    foreach ($w in $wortels) { $beschermd += $w.TrimEnd('\'); $beschermd += (Join-Path $w 'Programs'); $beschermd += (Join-Path $w 'Programs\Startup') }
+    foreach ($w in $wortels) {
+        foreach ($lnk in Get-ChildItem -LiteralPath $w -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue) {
+            $doel = $null
+            try { $doel = $shell.CreateShortcut($lnk.FullName).TargetPath } catch { }
+            if ($doel -and $doel.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                Remove-Item -LiteralPath $lnk.FullName -Force -ErrorAction SilentlyContinue
+                $gedaan.Add("Snelkoppeling verwijderd: $($lnk.FullName)")
+                $ouderMap = $lnk.DirectoryName.TrimEnd('\')
+                if (($beschermd -notcontains $ouderMap) -and -not (Get-ChildItem -LiteralPath $ouderMap -Force -ErrorAction SilentlyContinue)) {
+                    Remove-Item -LiteralPath $ouderMap -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+
+    # 6. De programmamap zelf
+    try {
+        Remove-Item -LiteralPath $map -Recurse -Force -ErrorAction Stop
+        $gedaan.Add("Map verwijderd: $map")
+    } catch {
+        $gedaan.Add("Map niet helemaal verwijderd: $($_.Exception.Message)")
+    }
+
+    # 7. Vermelding in de lijst met programma's (alleen als de map echt weg is)
+    if (-not (Test-Path -LiteralPath $map)) {
+        Remove-Item -LiteralPath $item.Sleutel -Recurse -Force -ErrorAction SilentlyContinue
+        $gedaan.Add('Vermelding in de lijst met programma''s verwijderd')
+    } else {
+        $gedaan.Add('Vermelding blijft staan, omdat de map nog bestaat')
+    }
+    return $gedaan
+}
+
+function Test-NogAanwezig($item) {
+    if ($item.Type -eq 'Store-app') {
+        return [bool](Get-AppxPackage -Name $item.PakketNaam -ErrorAction SilentlyContinue)
+    }
+    return (Test-Path -LiteralPath $item.Sleutel)
+}
+
+# Actie per regel: geeft een tekst terug bij succes, gooit een fout als het niet lukte
+$actVerwijderen = {
+    param($d)
+    $stil = [bool]$script:stilVerwijderen
+    Set-Status $(if ($d.Type -eq 'Store-app') { 'Store-app verwijderen...' } elseif ($stil) { 'Stil verwijderen...' } else { 'Het verwijderprogramma is geopend: volg de stappen daarin.' })
+    $r = Start-Verwijderen $d $stil
+    if ($r.Opdracht) { Write-Log "Opdracht: $($r.Opdracht)" }
+
+    if ($r.Geblokkeerd) {
+        Write-Log 'Verwijderprogramma geblokkeerd door Smart App Control.'
+        $map = Get-ProgrammaMap $d
+        if (-not $map) {
+            $r.Opmerking = 'Smart App Control blokkeert het verwijderprogramma, en de programmamap is niet veilig vast te stellen. Niets opgeruimd.'
+        } else {
+            $vraag = "Smart App Control blokkeert het verwijderprogramma van $($d.Naam).`n`n" +
+                     "Wil je het handmatig opruimen? Dan worden verwijderd:`n" +
+                     "- de map $map`n" +
+                     "- processen, services, geplande taken, opstartitems en snelkoppelingen die naar die map wijzen`n" +
+                     "- de vermelding in de lijst met programma's`n`n" +
+                     "Instellingen in AppData blijven staan."
+            if (Show-Vraag $vraag 'Warning') {
+                Set-Status 'Handmatig opruimen...'
+                foreach ($regel in Invoke-HandmatigOpruimen $d $map) { Write-Log $regel }
+                $r.Handmatig = $true
+                $r.Code = 0
+            } else {
+                $r.Opmerking = 'Smart App Control blokkeert het verwijderprogramma; handmatig opruimen overgeslagen'
+            }
+        }
+    }
+
+    $code = $r.Code
+    $nog = Test-NogAanwezig $d
+    if (-not $nog -and $r.Handmatig) { return 'Handmatig opgeruimd (het verwijderprogramma werd geblokkeerd).' }
+    if ($nog -and $r.Handmatig) { throw 'Deels opgeruimd, zie logboek.' }
+    if (-not $nog) {
+        if ($code -in @(3010, 1641)) {
+            $script:herstartNodig = $true; $script:herstartReden.Add('software verwijderen')
+            return 'Verwijderd; herstart nodig om af te ronden.'
+        }
+        return 'Verwijderd.'
+    }
+    if ($code -in @(3010, 1641)) {
+        $script:herstartNodig = $true; $script:herstartReden.Add('software verwijderen')
+        return 'Herstart nodig om af te ronden.'
+    }
+    if ($code -eq 1602) { throw 'Geannuleerd in het verwijderprogramma.' }
+    if ($code -eq 1618) { throw 'Er liep al een andere installatie; probeer het later opnieuw.' }
+    if ($code -eq -1) { throw $r.Opmerking }
+    throw "Nog aanwezig (afsluitcode $code): geannuleerd of mislukt."
+}
+
+# Inlezen gebeurt in een eigen werkruimte, zodat het venster meteen bruikbaar is
+$script:rsSW = $null
+function Start-SoftwareScan {
+    $M = $script:modVerwijderen
+    if ($M.Scannen) { return }
+    if (-not $script:rsSW) { $script:rsSW = New-Werkruimte 'STA' }
+    if ($M.Extra.Grootte) {
+        # grootte-meting van de vorige lijst afbreken; de werkruimte is maar voor een ding tegelijk
+        try { $M.Extra.Grootte.PS.Stop(); $M.Extra.Grootte.PS.Dispose() } catch { }
+        $M.Extra.Grootte = $null
+    }
+    $M.Scannen = $true
+    $M.Extra.Start = Get-Date
+    $M.Extra.Grootte = $null
+    if ($M.InfoLabel) { $M.InfoLabel.Text = 'Lijst met software laden...'; $M.InfoLabel.ForeColor = $script:kPetrol }
+    $code = "param(`$regels)`n`$script:letOpRegels = `$regels`nfunction Update-Scherm { }`n" + (Get-FunctieCode @('Get-LetOp', 'Get-Software')) + "`nGet-Software"
+    $M.Extra.Zoek = Start-InWerkruimte $script:rsSW ([scriptblock]::Create($code)) @(, $script:letOpRegels)
+    Update-Tellers
+}
+
+# Wordt elke seconde aangeroepen
+function Test-SoftwareScan {
+    $M = $script:modVerwijderen
+    if ($M.Scannen -and $M.Extra.Zoek.Handle.IsCompleted) {
+        $M.Scannen = $false
+        $r = Receive-Werkruimte $M.Extra.Zoek
+        if ($r.Fout -and $r.Uit.Count -eq 0) {
+            Write-Log "Software inlezen: $($r.Fout)"
+            $M.Info = "De lijst kon niet worden ingelezen: $($r.Fout)"
+        } else {
+            Build-SoftwareTaken $r.Uit
+        }
+        $M.Gescand = $true
+        Update-ModuleLijst $M
+        if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+        Write-Opstart 'lijst met software'
+        Start-StoreGrootte
+    }
+    if ($M.Extra.Grootte -and $M.Extra.Grootte.Handle.IsCompleted) {
+        $r = Receive-Werkruimte $M.Extra.Grootte
+        $M.Extra.Grootte = $null
+        $maten = @{}
+        foreach ($x in $r.Uit) { if ($x -and $x.Id) { $maten[$x.Id] = $x } }
+        foreach ($t in $M.Taken) {
+            if ($t.Data.Type -ne 'Store-app' -or -not $maten.ContainsKey($t.Data.PakketVolledig)) { continue }
+            $x = $maten[$t.Data.PakketVolledig]
+            $t.Data.GrootteMB = [Math]::Round(($x.App + $x.Gegevens) / 1MB, 1)
+            $t.Kolommen[2] = '{0:N1}' -f $t.Data.GrootteMB
+            $t.Toelichting = $t.Toelichting -replace "`r`nGrootte: [^`r]*", ''
+            $t.Toelichting = $t.Toelichting -replace "(Soort: Store-app)", ("`$1`r`nGrootte: {0:N1} MB (app {1:N1} MB + gegevens {2:N1} MB)" -f $t.Data.GrootteMB, ($x.App / 1MB), ($x.Gegevens / 1MB))
+            if ($t.Item -and $t.Item.ListView) { $t.Item.SubItems[3].Text = $t.Kolommen[2] }
+        }
+        Write-Log 'Software verwijderen: grootte van Store-apps bepaald.'
+    }
+}
+
+# Grootte van Store-apps: de app-map plus de eigen gegevens in AppData\Local\Packages
+function Start-StoreGrootte {
+    $M = $script:modVerwijderen
+    $lijst = @(foreach ($t in $M.Taken) {
+        if ($t.Data.Type -eq 'Store-app' -and $t.Data.AppMap) {
+            @{ Id = $t.Data.PakketVolledig; App = $t.Data.AppMap; Gegevens = (Join-Path $env:LOCALAPPDATA "Packages\$($t.Data.PakketFamilie)") }
+        }
+    })
+    if ($lijst.Count -eq 0) { return }
+    $blok = {
+        param($lijst)
+        function Get-Som([string]$Pad) {
+            if (-not $Pad -or -not (Test-Path -LiteralPath $Pad)) { return [double]0 }
+            $s = (Get-ChildItem -LiteralPath $Pad -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            return [double]$s
+        }
+        foreach ($a in $lijst) {
+            [pscustomobject]@{ Id = $a.Id; App = (Get-Som $a.App); Gegevens = (Get-Som $a.Gegevens) }
+        }
+    }
+    $M.Extra.Grootte = Start-InWerkruimte $script:rsSW $blok @(, $lijst)
+}
+
+function Build-SoftwareTaken([object[]]$Lijst) {
+    $M = $script:modVerwijderen
+    $oud = @{}
+    foreach ($t in $M.Taken) { if ($t.Status -eq 'Mislukt') { $oud["$($t.Data.Naam)|$($t.Data.Versie)"] = $t } }
+    $gekozen = @{}
+    foreach ($t in $M.Taken) { if ($t.Gekozen) { $gekozen["$($t.Data.Naam)|$($t.Data.Versie)"] = $true } }
+    $M.Taken.Clear()
+    foreach ($s in $Lijst) {
+        if (-not $s -or -not $s.Naam) { continue }
+        $toel = "Uitgever: $($s.Uitgever)`r`nVersie: $($s.Versie)`r`nSoort: $($s.Type)"
+        if ($s.Datum) { $toel += "`r`nGeinstalleerd: {0:dd-MM-yyyy}" -f $s.Datum }
+        if ($null -ne $s.GrootteMB) { $toel += "`r`nGrootte: {0:N1} MB" -f $s.GrootteMB }
+        if ($s.LetOp) { $toel += "`r`n`r`nLET OP: $($s.LetOp). Je kunt het verwijderen, maar denk eerst na." }
+        if ($s.Type -eq 'Store-app') {
+            $toel += "`r`n`r`nWordt direct verwijderd, inclusief de gegevens van de app. Terugzetten kan via de Microsoft Store."
+        } else {
+            $toel += "`r`n`r`nBij uitvoeren opent het eigen verwijderprogramma; volg de stappen daarin. Sommige vragen of je je instellingen of gegevens wilt bewaren. Met 'Stil verwijderen' krijg je die vraag niet."
+        }
+        $kol = @($s.Uitgever, $s.Versie,
+            $(if ($null -ne $s.GrootteMB) { '{0:N1}' -f $s.GrootteMB } elseif ($s.Type -eq 'Store-app') { '...' } else { '' }),
+            $(if ($s.Datum) { '{0:dd-MM-yyyy}' -f $s.Datum } else { '' }),
+            $s.LetOp)
+        $sleutel = "$($s.Naam)|$($s.Versie)"
+        New-Taak -Module $M -Groep $s.Type -Titel $s.Naam -Toelichting $toel -Kolommen $kol -Actie $script:actVerwijderen -Data $s `
+            -Achtergrond $(if ($s.LetOp) { $script:kLetOp } else { $null }) -Gekozen ([bool]$gekozen[$sleutel])
+        $vorig = $oud[$sleutel]
+        if ($vorig) { $nieuw = $M.Taken[$M.Taken.Count - 1]; $nieuw.Status = 'Mislukt'; $nieuw.Resultaat = $vorig.Resultaat; $nieuw.Duur = $vorig.Duur }
+    }
+    $nProg = @($M.Taken | Where-Object { $_.Data.Type -eq 'Programma' }).Count
+    $nApp = $M.Taken.Count - $nProg
+    $M.Info = '{0} programma''s en {1} Store-apps gevonden ({2:HH:mm}).' -f $nProg, $nApp, (Get-Date)
+    Write-Log "Software verwijderen: $($M.Info)"
+}
+
+# Na uitvoeren: lijst opnieuw inlezen, zodat verwijderde programma's verdwijnen
+$script:modVerwijderen.Na = {
+    param($taken)
+    Set-Status 'Lijst met software opnieuw inlezen...'
+    Start-SoftwareScan
+}
+
+# ================================================================== onderdeel 3: Windows versnellen
+$script:modVersnellen = New-Module 'versnellen' 'Windows versnellen' 3 `
+    'Suggesties om deze pc sneller te maken. Er verandert niets tot je uitvoert; wijzigingen zijn terug te draaien.' `
+    @('Wat', 'Effect', 'Risico', 'Soort', 'Status', 'Tijd') `
+    @(470, 66, 66, 140, 80, 56)
+$script:categorieVolgorde = @('Opstarten', 'Processen', 'Opslag', 'Services', 'Instellingen', 'Beveiliging', 'Onderhoud', 'Hardware')
+$script:categorieNaam = @{
+    'Hardware'     = 'Hardware: welke upgrade loont? (kosten en baten, alleen advies)'
+    'Opstarten'    = 'Programma''s die automatisch starten bij aanmelden'
+    'Processen'    = 'Programma''s die op dit moment veel vragen'
+    'Opslag'       = 'Opslagruimte'
+    'Services'     = 'Windows-services die automatisch starten'
+    'Instellingen' = 'Instellingen'
+    'Beveiliging'  = 'Beveiliging'
+    'Onderhoud'    = 'Onderhoud'
+}
+$script:modVersnellen.Groepen = @(foreach ($c in $script:categorieVolgorde) { , @($c, $script:categorieNaam[$c]) })
+$script:modVersnellen.PictogramBron = '%SystemRoot%\System32\perfmon.exe,0'
+$script:modVersnellen.Legenda = "Vink aan wat BitFit mag doen.`r`n`r`n" +
+    "Effect: hoeveel sneller de pc er waarschijnlijk van wordt (Hoog, Middel of Klein).`r`n" +
+    "Risico: Geen of Laag = veilig. Middel = lees de uitleg. Hoog = liever laten staan.`r`n" +
+    "Grijze regels zijn adviezen: die doe je zelf. Bij sommige brengt de knop rechtsonder je er direct naartoe."
+$script:modVersnellen.Sorteer = {
+    param($taken)
+    $rang = @{ 'Hoog' = 0; 'Middel' = 1; 'Klein' = 2; 'Geen' = 3 }
+    $taken | Sort-Object @{ Expression = { [int]$_.Data.Volgorde } }, @{ Expression = { -not $_.KanUitvoeren } }, @{ Expression = { $rang[$_.Data.Impact] } }, @{ Expression = { $_.Titel } }
+}
+
+function Get-MapGrootte {
+    param([string]$Pad, [datetime]$OuderDan = [datetime]::MaxValue)
+    if (-not $Pad -or -not (Test-Path -LiteralPath $Pad)) { return [double]0 }
+    $som = [double]0; $n = 0
+    Get-ChildItem -LiteralPath $Pad -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.LastWriteTime -lt $OuderDan) { $som += $_.Length }
+        $n++
+        if (($n % 500) -eq 0) { Update-Scherm }
+    }
+    return $som
+}
+
+function Remove-OudeInhoud {
+    # Verwijdert bestanden ouder dan $Grens. Volgt nooit koppelingen (junctions/symlinks)
+    # en slaat bestanden die in gebruik zijn stil over.
+    param([string]$Map, [datetime]$Grens)
+    Update-Scherm
+    $vrij = [double]0
+    foreach ($item in @(Get-ChildItem -LiteralPath $Map -Force -ErrorAction SilentlyContinue)) {
+        if (([int]$item.Attributes -band 1024) -ne 0) { continue }   # ReparsePoint
+        if ($item.PSIsContainer) {
+            $vrij += Remove-OudeInhoud -Map $item.FullName -Grens $Grens
+            $leeg = -not (Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if ($leeg -and $item.LastWriteTime -lt $Grens) {
+                Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+            }
+        } elseif ($item.LastWriteTime -lt $Grens) {
+            $len = $item.Length
+            try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop; $vrij += $len } catch { }
+        }
+    }
+    return $vrij
+}
+
+function Invoke-ProgrammaWacht([string]$Bestand, [string]$Argumenten) {
+    $p = Start-Process -FilePath $Bestand -ArgumentList $Argumenten -WindowStyle Hidden -PassThru
+    [void]$p.Handle   # nodig om de afsluitcode later te kunnen lezen
+    while (-not $p.HasExited) { Wait-Even 0.3 }
+    return $p.ExitCode
+}
+
+function Add-Suggestie {
+    param(
+        [string]$Categorie,
+        [string]$Titel,
+        [string]$Toelichting,
+        [ValidateSet('Hoog', 'Middel', 'Klein', 'Geen')][string]$Impact = 'Klein',
+        [ValidateSet('Geen', 'Laag', 'Middel', 'Hoog')][string]$Risico = 'Laag',
+        [scriptblock]$Actie = $null,
+        $Data = $null,
+        [switch]$Admin,
+        [scriptblock]$Openen = $null,
+        [string]$OpenenTekst = 'Openen',
+        [string]$Kosten = $null,       # alleen bij hardware-advies
+        [string]$Verdict = '',
+        [int]$Volgorde = 50,
+        [switch]$TitelRood
+    )
+    $isUpgrade = $PSBoundParameters.ContainsKey('Kosten')
+    if ($Actie) {
+        if ($Admin -and -not $script:isAdmin) { $soortTekst = 'Beheerder nodig'; $Actie = $null }
+        else { $soortTekst = 'Kan BitFit doen' }
+        $risicoTekst = $Risico
+    } else {
+        $soortTekst = 'Advies (zelf doen)'
+        $risicoTekst = '-'
+    }
+    $kleuren = @()
+    if ($TitelRood) { $kleuren += , @(0, $script:kHoog, $true) }
+    if ($Impact -eq 'Hoog')   { $kleuren += , @(1, $script:kHoog, $true) }
+    if ($Impact -eq 'Middel') { $kleuren += , @(1, $script:kMiddel) }
+    if ($risicoTekst -eq 'Hoog')   { $kleuren += , @(2, $script:kHoog, $true) }
+    if ($risicoTekst -eq 'Middel') { $kleuren += , @(2, $script:kMiddel) }
+    $wat = switch ($soortTekst) {
+        'Kan BitFit doen' { 'Aanvinken = BitFit voert dit uit.' }
+        'Beheerder nodig' { 'Kan alleen met beheerdersrechten. Start BitFit via de snelkoppeling.' }
+        default           { 'Advies: dit doe je zelf; BitFit voert het niet uit.' }
+    }
+    $kop = if ($risicoTekst -eq '-') { "Effect: $Impact    -    $wat" } else { "Effect: $Impact    Risico: $risicoTekst    -    $wat" }
+    if ($isUpgrade) {
+        $soortTekst = $(if ($Kosten) { "Advies · $Kosten" } else { 'Advies' })
+        $delen = @("Snelheidswinst: $Impact")
+        if ($Kosten) { $delen += "Kosten: $Kosten" }
+        if ($Verdict) { $delen += "Kosten-baten: $Verdict" }
+        $kop = ($delen -join '    ·    ') + '    -    Advies: dit doe je zelf.'
+        if ($Impact -eq 'Geen') { $kleuren += , @(1, $script:kGrijs) }
+    }
+    # De gegevens van de actie en de beoordeling samen bewaren
+    $d = @{ Impact = $Impact; Risico = $risicoTekst; Categorie = $Categorie; Actie = $Data; Volgorde = $Volgorde; Kosten = $Kosten; Verdict = $Verdict }
+    if ($Data -is [hashtable]) { foreach ($k in $Data.Keys) { if (-not $d.ContainsKey($k)) { $d[$k] = $Data[$k] } } }
+    New-Taak -Module $script:modVersnellen -Groep $Categorie -Titel $Titel -Toelichting $Toelichting `
+        -Kolommen @($Impact, $risicoTekst, $soortTekst) -Actie $Actie -Data $d -Openen $Openen -OpenenTekst $OpenenTekst `
+        -Kleuren $kleuren -Kop $kop -Grijs $(if ($isUpgrade) { $false } else { $null })
+}
+
+function Add-Herstel([hashtable]$Info) { $script:HerstelInfo.Add([pscustomobject]$Info) }
+
+# --- opstartprogramma's: zelfde mechanisme als Taakbeheer > Opstarten (StartupApproved)
+function Test-OpstartUit([string]$ApprovedKey, [string]$Naam) {
+    try {
+        $v = (Get-ItemProperty -LiteralPath $ApprovedKey -Name $Naam -ErrorAction Stop).$Naam
+        return ($v -is [byte[]] -and $v.Length -gt 0 -and (($v[0] -band 1) -eq 1))
+    } catch { return $false }
+}
+
+function Set-OpstartStatus([string]$ApprovedKey, [string]$Naam, [bool]$Aan) {
+    if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
+    if ($Aan) {
+        $bytes = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    } else {
+        $bytes = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([long](Get-Date).ToFileTime()))
+    }
+    New-ItemProperty -LiteralPath $ApprovedKey -Name $Naam -PropertyType Binary -Value $bytes -Force | Out-Null
+}
+
+# --- services: lees de echte startmodus uit het register (ook 'vertraagd automatisch')
+function Get-ServiceStartModus([string]$Naam) {
+    $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$Naam"
+    if (-not (Test-Path -LiteralPath $k)) { return $null }
+    $p = Get-ItemProperty -LiteralPath $k
+    switch ([int]$p.Start) {
+        2 {
+            if ($p.PSObject.Properties['DelayedAutostart'] -and [int]$p.DelayedAutostart -eq 1) { return 'delayed-auto' }
+            return 'auto'
+        }
+        3 { return 'demand' }
+        4 { return 'disabled' }
+        default { return 'overig' }
+    }
+}
+
+# ================================================================== acties
+# Elke actie krijgt zijn gegevens via $d en geeft een korte tekst terug.
+
+$actOpstartUit = {
+    param($d)
+    Set-OpstartStatus -ApprovedKey $d.Approved -Naam $d.Naam -Aan $false
+    Add-Herstel @{ Type = 'Opstart'; Naam = $d.Naam; Approved = $d.Approved; Omschrijving = "Opstarten weer aan: $($d.Naam)" }
+    'Start vanaf de volgende aanmelding niet meer automatisch (draait nu nog wel).'
+}
+
+$actStoreOpstartUit = {
+    param($d)
+    Set-ItemProperty -LiteralPath $d.Sleutel -Name State -Value 1 -Type DWord -ErrorAction Stop
+    Add-Herstel @{ Type = 'StoreOpstart'; Sleutel = $d.Sleutel; Naam = $d.Naam; Omschrijving = "Opstarten weer aan: $($d.Naam) (Store-app)" }
+    'Start vanaf de volgende aanmelding niet meer automatisch (draait nu nog wel).'
+}
+
+$actFirewallAan = {
+    param($d)
+    foreach ($p in $d.Profielen) { Set-NetFirewallProfile -Name $p -Enabled True -ErrorAction Stop }
+    Add-Herstel @{ Type = 'Firewall'; Profielen = @($d.Profielen); Omschrijving = "Windows Firewall weer uit voor: $($d.Profielen -join ', ')" }
+    "Firewall aan voor: $($d.Profielen -join ', ')."
+}
+
+$actProcesSluiten = {
+    param($d)
+    $doel = @(Get-Process -Name $d.Naam -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $d.Sessie })
+    if ($doel.Count -eq 0) { return 'Was al afgesloten.' }
+    $metVenster = @($doel | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+    if ($metVenster.Count -gt 0) {
+        foreach ($p in $metVenster) { [void]$p.CloseMainWindow() }
+        Wait-Even 8
+        $over = @(Get-Process -Name $d.Naam -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $d.Sessie })
+        if ($over.Count -gt 0) {
+            return "Netjes afsluiten gevraagd; nog $($over.Count) proces(sen) actief (misschien een vraag om op te slaan, of het draait door in het systeemvak). Niet geforceerd."
+        }
+        return 'Netjes afgesloten.'
+    }
+    $doel | Stop-Process -Force -ErrorAction Stop
+    'Gestopt (had geen venster).'
+}
+
+$actServiceHandmatig = {
+    param($d)
+    $oud = Get-ServiceStartModus $d.Naam
+    & sc.exe config $d.Naam start= demand | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe gaf foutcode $LASTEXITCODE" }
+    Add-Herstel @{ Type = 'Service'; Naam = $d.Naam; Start = $oud; Omschrijving = "Service $($d.Naam) terug naar '$oud'" }
+    Stop-Service -Name $d.Naam -Force -ErrorAction SilentlyContinue
+    "Staat nu op 'handmatig' (was '$oud') en is gestopt."
+}
+
+$actOpruimen = {
+    param($d)
+    $vrij = Remove-OudeInhoud -Map $d.Pad -Grens ((Get-Date).AddDays(-1))
+    "Verwijderd: $(Format-Grootte $vrij) (bestanden in gebruik overgeslagen)."
+}
+
+$actPrullenbak = {
+    param($d)
+    if (Get-Command Clear-RecycleBin -ErrorAction SilentlyContinue) {
+        Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+    } else {
+        foreach ($p in $d.Paden) {
+            Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    "Prullenbak geleegd (was ca. $(Format-Grootte $d.Grootte))."
+}
+
+$actUpdateCache = {
+    param($d)
+    $draaide = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object Status -eq 'Running' | ForEach-Object Name)
+    Stop-Service -Name wuauserv, bits -Force -ErrorAction Stop
+    try {
+        $voor = Get-MapGrootte $d.Pad
+        Get-ChildItem -LiteralPath $d.Pad -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        $na = Get-MapGrootte $d.Pad
+    } finally {
+        foreach ($s in $draaide) { Start-Service -Name $s -ErrorAction SilentlyContinue }
+    }
+    "Verwijderd: $(Format-Grootte ($voor - $na)). Windows downloadt wat het nog nodig heeft opnieuw."
+}
+
+$actDoCache = {
+    param($d)
+    Invoke-OpAchtergrond -Blok { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop } -MaxMinuten 15 | Out-Null
+    'Cache voor Leveringsoptimalisatie geleegd.'
+}
+
+$actDism = {
+    param($d)
+    $code = Invoke-ProgrammaWacht -Bestand "$env:windir\System32\dism.exe" -Argumenten '/Online /Cleanup-Image /StartComponentCleanup'
+    if ($code -ne 0) { throw "DISM gaf foutcode $code" }
+    'Oude versies van Windows-onderdelen opgeruimd.'
+}
+
+$actSlaapstandUit = {
+    param($d)
+    & powercfg.exe /hibernate off
+    if ($LASTEXITCODE -ne 0) { throw "powercfg gaf foutcode $LASTEXITCODE" }
+    Add-Herstel @{ Type = 'Slaapstand'; Omschrijving = 'Sluimerstand (hiberfil.sys) en Snel opstarten weer aan' }
+    'Sluimerstand uit; hiberfil.sys is verwijderd.'
+}
+
+$actOptimaliseer = {
+    param($d)
+    Invoke-OpAchtergrond -MaxMinuten 240 -Blok {
+        param($letter, $soort)
+        if ($soort -eq 'HDD') { Optimize-Volume -DriveLetter $letter -Defrag -ErrorAction Stop }
+        else                  { Optimize-Volume -DriveLetter $letter -ReTrim -ErrorAction Stop }
+    } -Argumenten @($d.Letter, $d.Soort) | Out-Null
+    if ($d.Soort -eq 'HDD') { 'Gedefragmenteerd.' } else { 'TRIM uitgevoerd.' }
+}
+
+$actEnergie = {
+    param($d)
+    & powercfg.exe /setactive $d.Nieuw
+    if ($LASTEXITCODE -ne 0) { throw "powercfg gaf foutcode $LASTEXITCODE" }
+    Add-Herstel @{ Type = 'Energie'; Guid = $d.Oud; Omschrijving = "Energieschema terug naar $($d.OudNaam)" }
+    "Energieschema nu: $($d.NieuwNaam)."
+}
+
+$actTransparantie = {
+    param($d)
+    Set-ItemProperty -LiteralPath $d.Key -Name EnableTransparency -Value 0 -Type DWord -ErrorAction Stop
+    Add-Herstel @{ Type = 'Transparantie'; Key = $d.Key; Waarde = 1; Omschrijving = 'Transparantie-effecten weer aan' }
+    'Transparantie uit.'
+}
+
+$actVisueleEffecten = {
+    param($d)
+    Start-Process -FilePath "$env:windir\System32\SystemPropertiesPerformance.exe"
+    "Venster geopend: kies 'Aanpassen voor beste prestaties' en vink eventueel 'Randen van schermlettertypen vloeiend maken' weer aan."
+}
+
+$actDefenderScan = {
+    param($d)
+    $n = Invoke-OpAchtergrond -MaxMinuten 90 -Blok {
+        Start-MpScan -ScanType QuickScan -ErrorAction Stop
+        @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddHours(-1) }).Count
+    }
+    if ([int]$n -gt 0) { return "Scan klaar: $n melding(en). Bekijk Windows-beveiliging > Virus- en bedreigingsbeveiliging." }
+    'Scan klaar, niets gevonden.'
+}
+
+$actHerstart = {
+    param($d)
+    $script:herstartNodig = $true
+    $script:herstartReden.Add('Windows versnellen')
+    'Herstart wordt na afloop aangeboden.'
+}
+
+# --- soort schijf achter een stationsletter
+function Get-SchijfSoort([string]$Letter) {
+    try {
+        $part = Get-Partition -DriveLetter $Letter -ErrorAction Stop
+        $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
+        if (-not $pd) { return 'onbekend' }
+        if ([string]$pd.BusType -eq 'NVMe') { return 'NVMe-SSD' }
+        if ([string]$pd.MediaType -eq 'SSD') { return 'SSD' }
+        if ([string]$pd.MediaType -eq 'HDD') { return 'HDD' }
+        if ([string]$pd.BusType -eq 'USB') { return 'USB-schijf' }
+        return 'onbekend'
+    } catch { return 'onbekend' }
+}
+
+# --- opslag meten met WinSAT (zit in Windows)
+$script:laatsteMeting = ''
+$script:openOpslagMeten = {
+    param($d)
+    $winsat = Join-Path $env:windir 'System32\winsat.exe'
+    if (-not (Test-Path -LiteralPath $winsat)) { Show-Melding 'Het Windows-hulpmiddel WinSAT ontbreekt op deze pc; meten kan hier niet.' 'Warning'; return }
+    if ($script:bezig) { Show-Melding 'BitFit is nog bezig. Probeer het zo meteen opnieuw.'; return }
+    $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })
+    if (-not (Show-Vraag ("BitFit meet nu de lees- en schrijfsnelheid van {0}.`r`n`r`nDat duurt ongeveer een halve minuut per schijf. Sluit zware programma's voor een eerlijke meting. Er worden geen bestanden van jou gewijzigd.`r`n`r`nStarten?" -f (($schijven | ForEach-Object Name) -join ', ')))) { return }
+    $M = $script:modVersnellen
+    $script:scanModule = $M
+    Set-Bezig $true
+    $regels = @()
+    try {
+        foreach ($s in $schijven) {
+            $letter = $s.Name.Substring(0, 1)
+            $soort = Get-SchijfSoort $letter
+            $uit = @(); $lees = $null
+            foreach ($test in @(@('lezen', '-seq -read'), @('schrijven', '-seq -write'), @('willekeurig lezen', '-ran -read'))) {
+                Set-Status ("Opslag meten: {0} {1}..." -f $s.Name, $test[0])
+                $bestand = Join-Path $env:TEMP ('bitfit-winsat-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 6)))
+                $waarde = '?'
+                try {
+                    $p = Start-Process -FilePath $winsat -ArgumentList "disk $($test[1]) -drive $letter" -WindowStyle Hidden -PassThru -RedirectStandardOutput $bestand -ErrorAction Stop
+                    [void]$p.Handle
+                    $eind = (Get-Date).AddMinutes(3)
+                    while (-not $p.HasExited) {
+                        if ((Get-Date) -gt $eind) { try { $p.Kill() } catch { }; break }
+                        Wait-Even 0.3
+                    }
+                    $tekst = [string](Get-Content -LiteralPath $bestand -Raw -ErrorAction SilentlyContinue)
+                    $m = [regex]::Matches($tekst, '(\d+(?:[.,]\d+)?)\s*MB/s')
+                    if ($m.Count) {
+                        $getal = [double]($m[$m.Count - 1].Groups[1].Value -replace ',', '.')
+                        $waarde = '{0:N0}' -f $getal
+                        if ($test[1] -eq '-seq -read') { $lees = $getal }
+                    }
+                } catch { } finally { Remove-Item -LiteralPath $bestand -Force -ErrorAction SilentlyContinue }
+                $uit += "$($test[0]) $waarde MB/s"
+            }
+            # Duidelijk trager dan normaal voor dit soort schijf? Dan rood.
+            $ondergrens = switch ($soort) { 'NVMe-SSD' { 800 } 'SSD' { 250 } 'HDD' { 60 } default { 0 } }
+            $traag = ($null -ne $lees -and $ondergrens -gt 0 -and $lees -lt $ondergrens)
+            $regel = ('{0} {1}, {2}: {3}' -f $s.Name.TrimEnd('\'), $soort, (Format-Grootte $s.TotalSize), ($uit -join ', '))
+            if ($traag) { $regels += ('{0} {1}   << TRAAG voor een {2} (normaal minstens {3} MB/s lezen)' -f [char]0x26A0, $regel, $soort, $ondergrens) }
+            else { $regels += "- $regel" }
+        }
+    } finally {
+        $script:scanModule = $null
+        Set-Bezig $false
+    }
+    $script:laatsteMeting = "`r`n`r`nLaatste meting ({0:dd-MM-yyyy HH:mm}):`r`n{1}" -f (Get-Date), ($regels -join "`r`n")
+    Write-Log ("Opslag gemeten: " + ($regels -join ' | '))
+    foreach ($t in $M.Taken) {
+        if ($t.Titel -like '*Schijven meten:*') {
+            $t.Toelichting = ($t.Toelichting -replace "(?s)`r`n`r`nLaatste meting.*$", '') + $script:laatsteMeting
+            # De regel selecteren, zodat de uitslag (met rood voor trage schijven) meteen in beeld staat
+            if ($t.Item -and $t.Item.ListView) {
+                $t.Item.ListView.SelectedItems.Clear()
+                $t.Item.Selected = $true
+                $t.Item.EnsureVisible()
+            }
+            Show-Details $M $t
+        }
+    }
+    if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+    Show-Melding ("Gemeten:`r`n`r`n{0}`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s." -f ($regels -join "`r`n"))
+}
+
+# --- 'Openen'-knoppen bij adviezen
+$openAccurapport = {
+    param($d)
+    $pad = Join-Path $script:werkMap 'accurapport.html'
+    $code = Invoke-ProgrammaWacht -Bestand "$env:windir\System32\powercfg.exe" -Argumenten "/batteryreport /output `"$pad`" /duration 14"
+    if (Test-Path -LiteralPath $pad) { Start-Process $pad } else { Show-Melding "Windows kon het accurapport niet maken (code $code)." 'Warning' }
+}
+$openInstelling = { param($d) Start-Process $d.Uri }
+$openVerkenner  = { param($d) if ($d.Selecteer) { Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $d.Selecteer) } else { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $d.Map) } }
+$openTaakbeheer = { param($d) Start-Process taskmgr.exe }
+
+# ================================================================== analyse
+function Invoke-Analyse {
+    $script:modVersnellen.Taken.Clear()
+    Write-Log ("=== Analyse {0:dd-MM-yyyy HH:mm} op {1} (beheerder: {2})" -f (Get-Date), $env:COMPUTERNAME, $script:isAdmin)
+
+    # ---------------------------------------------------------- systeem
+    Set-Status 'Systeem bekijken...' 5
+    $os  = Get-CimInstance Win32_OperatingSystem
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cs  = Get-CimInstance Win32_ComputerSystem
+    $modules = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+    $ramBytes = [double]($modules | Measure-Object -Property Capacity -Sum).Sum
+    if ($ramBytes -le 0) { $ramBytes = [double]$cs.TotalPhysicalMemory }
+    $ramGB = [Math]::Round($ramBytes / 1GB, 1)
+    $ramGebruiktPct = [Math]::Round(100 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100))
+    $uptime = (Get-Date) - $os.LastBootUpTime
+    $build  = [int]$os.BuildNumber
+    $kernen = [Environment]::ProcessorCount
+    Write-Log ("Windows build {0}; {1}; {2} GB, {3}% in gebruik" -f $build, $cpu.Name.Trim(), $ramGB, $ramGebruiktPct)
+
+    $consoleUser = $cs.UserName
+    $ikZelf = '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
+    if ($consoleUser -and $consoleUser -ne $ikZelf) {
+        Add-Suggestie -Categorie 'Onderhoud' -Titel "Let op: het script draait als $ikZelf" -Impact 'Klein' `
+            -Toelichting "Aangemeld is $consoleUser. Opstartprogramma's, tijdelijke bestanden en prullenbak van $consoleUser worden dan niet bekeken. Meld je aan als een gebruiker met beheerdersrechten en start het daar."
+    }
+
+    # ---------------------------------------------------------- herstart
+    $herstartOpen = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+                    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    if ($herstartOpen -or $uptime.TotalDays -ge 3) {
+        $reden = @()
+        if ($herstartOpen) { $reden += 'Windows Update wacht op een herstart' }
+        if ($uptime.TotalDays -ge 3) { $reden += ('de pc is al {0:N0} dagen niet opnieuw opgestart' -f $uptime.TotalDays) }
+        Add-Suggestie -Categorie 'Onderhoud' -Titel 'Opnieuw opstarten' -Impact $(if ($herstartOpen) { 'Middel' } else { 'Klein' }) -Risico 'Laag' `
+            -Toelichting (($reden -join ' en ') + ". 'Afsluiten' is met Snel opstarten geen echte herstart; 'Opnieuw opstarten' wel. Het script vraagt na afloop nog of het nu mag.") `
+            -Actie $actHerstart
+    }
+
+    # ---------------------------------------------------------- opstartprogramma's
+    Set-Status 'Opstartprogramma''s bekijken...' 12
+    $approvedBasis = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $opstartBronnen = @(
+        @{ Soort = 'Reg'; Bron = 'Register, alleen jij';                 Pad = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run';             Approved = "HKCU:\$approvedBasis\Run";           Admin = $false },
+        @{ Soort = 'Reg'; Bron = 'Register, alle gebruikers';            Pad = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';             Approved = "HKLM:\$approvedBasis\Run";           Admin = $true  },
+        @{ Soort = 'Reg'; Bron = 'Register, alle gebruikers (32-bit)';   Pad = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Approved = "HKLM:\$approvedBasis\Run32";         Admin = $true  },
+        @{ Soort = 'Map'; Bron = 'Map Opstarten, alleen jij';            Pad = [Environment]::GetFolderPath('Startup');                           Approved = "HKCU:\$approvedBasis\StartupFolder"; Admin = $false },
+        @{ Soort = 'Map'; Bron = 'Map Opstarten, alle gebruikers';       Pad = [Environment]::GetFolderPath('CommonStartup');                     Approved = "HKLM:\$approvedBasis\StartupFolder"; Admin = $true  }
+    )
+    $wsh = $null
+    try { $wsh = New-Object -ComObject WScript.Shell } catch { }
+
+    $opstartItems = foreach ($b in $opstartBronnen) {
+        if (-not $b.Pad -or -not (Test-Path -LiteralPath $b.Pad)) { continue }
+        if ($b.Soort -eq 'Reg') {
+            $key = Get-Item -LiteralPath $b.Pad
+            foreach ($naam in $key.GetValueNames()) {
+                if (-not $naam) { continue }
+                [pscustomobject]@{ Naam = $naam; Opdracht = [string]$key.GetValue($naam); Bron = $b.Bron; Approved = $b.Approved; Admin = $b.Admin }
+            }
+        } else {
+            foreach ($f in @(Get-ChildItem -LiteralPath $b.Pad -File -Force -ErrorAction SilentlyContinue)) {
+                if ($f.Name -eq 'desktop.ini') { continue }
+                $doelPad = $f.FullName
+                if ($wsh -and $f.Extension -eq '.lnk') {
+                    try { $t = $wsh.CreateShortcut($f.FullName).TargetPath; if ($t) { $doelPad = $t } } catch { }
+                }
+                [pscustomobject]@{ Naam = $f.Name; Opdracht = $doelPad; Bron = $b.Bron; Approved = $b.Approved; Admin = $b.Admin }
+            }
+        }
+    }
+    $actiefOpstart = @(@($opstartItems) | Where-Object { $_ -and -not (Test-OpstartUit $_.Approved $_.Naam) })
+    Write-Log ("Opstartprogramma's actief: {0}" -f $actiefOpstart.Count)
+
+    $patroonBeschermd = 'SecurityHealth|Windows Defender|MsMpEng|Realtek|RtkAud|Synaptics|ETDCtrl|\bElan|igfx|IntelGraphics|NVIDIA|nvcpl|Radeon|AMD Software|Nahimic|Dolby|Waves|MaxxAudio|Bluetooth|Avast|\bAVG\b|ESET|egui|Kaspersky|Norton|McAfee|Sophos|Bitdefender|Malwarebytes|Trend ?Micro|F-Secure|KPN ?Veilig|ASUS ?Optimization|AsusOptimization'
+    $patroonSync      = 'OneDrive|Dropbox|Google ?Drive|iCloud|Bitwarden|KeePass|1Password|Tailscale|NordVPN'
+    $opstartImpact    = if ($actiefOpstart.Count -ge 8) { 'Middel' } else { 'Klein' }
+
+    foreach ($o in $actiefOpstart) {
+        $tekst = "$($o.Naam) $($o.Opdracht)"
+        if ($tekst -match $patroonBeschermd) {
+            $risico = 'Hoog'; $impact = 'Klein'
+            $extra = 'Dit lijkt beveiliging of een stuurprogramma (geluid, touchpad, beeld, toetsen). Liever laten staan.'
+        } elseif ($tekst -match $patroonSync) {
+            $risico = 'Middel'; $impact = $opstartImpact
+            $extra = 'Synchronisatie, kluis of VPN start dan niet vanzelf; je moet het programma zelf openen.'
+        } else {
+            $risico = 'Laag'; $impact = $opstartImpact
+            $extra = 'Het programma blijft gewoon werken als je het zelf opent; het start alleen niet meer vanzelf.'
+        }
+        Add-Suggestie -Categorie 'Opstarten' -Titel $o.Naam -Impact $impact -Risico $risico `
+            -Toelichting ("{0}`r`n`r`nWaar: {1}`r`nOpdracht: {2}`r`n`r`nTerug te zetten met 'Wijzigingen terugdraaien' of in Taakbeheer > Opstarten." -f $extra, $o.Bron, $o.Opdracht) `
+            -Actie $actOpstartUit -Data @{ Naam = $o.Naam; Approved = $o.Approved } -Admin:([bool]$o.Admin)
+    }
+    # Store-apps die automatisch starten. Windows bewaart dat per app als 'State':
+    # 2 = aan, 1 = uitgezet door de gebruiker, 4 = aan door beleid (niet te wijzigen)
+    $storeNamen = @{}
+    foreach ($st in $script:modVerwijderen.Taken) {
+        if ($st.Data.Type -eq 'Store-app' -and $st.Data.PakketFamilie) { $storeNamen[[string]$st.Data.PakketFamilie] = [string]$st.Data.Naam }
+    }
+    $appBasis = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
+    $nStore = 0
+    if (Test-Path -LiteralPath $appBasis) {
+        foreach ($fam in @(Get-ChildItem -LiteralPath $appBasis -ErrorAction SilentlyContinue)) {
+            foreach ($opstartTaak in @(Get-ChildItem -LiteralPath $fam.PSPath -ErrorAction SilentlyContinue)) {
+                $staat = (Get-ItemProperty -LiteralPath $opstartTaak.PSPath -Name State -ErrorAction SilentlyContinue).State
+                if ($staat -notin 2, 4) { continue }
+                $nStore++
+                $appNaam = $(if ($storeNamen.ContainsKey($fam.PSChildName)) { $storeNamen[$fam.PSChildName] } else { ($fam.PSChildName -split '_')[0] })
+                $tekst = "$appNaam $($fam.PSChildName)"
+                if ($staat -eq 4) {
+                    Add-Suggestie -Categorie 'Opstarten' -Titel "$appNaam (Store-app, vastgezet)" -Impact 'Klein' `
+                        -Toelichting "Deze Store-app start automatisch omdat een beleid (bijvoorbeeld van werk of school) dat zo instelt. BitFit en jij kunnen dat niet uitzetten.`r`n`r`nApp: $($fam.PSChildName)"
+                    continue
+                }
+                if ($tekst -match $patroonBeschermd) {
+                    $risico = 'Hoog'; $extra = 'Dit lijkt beveiliging of een stuurprogramma. Liever laten staan.'
+                } elseif ($tekst -match $patroonSync) {
+                    $risico = 'Middel'; $extra = 'Synchronisatie, kluis of VPN start dan niet vanzelf; je moet de app zelf openen.'
+                } else {
+                    $risico = 'Laag'; $extra = 'De app blijft gewoon werken als je hem zelf opent; hij start alleen niet meer vanzelf.'
+                }
+                Add-Suggestie -Categorie 'Opstarten' -Titel "$appNaam (Store-app)" -Impact $opstartImpact -Risico $risico `
+                    -Toelichting ("{0}`r`n`r`nApp: {1}`r`nOpstarttaak: {2}`r`n`r`nDit is dezelfde schakelaar als in Instellingen > Apps > Opstarten. Terug te zetten met 'Wijzigingen terugdraaien' of daar." -f $extra, $fam.PSChildName, $opstartTaak.PSChildName) `
+                    -Actie $actStoreOpstartUit -Data @{ Sleutel = $opstartTaak.PSPath; Naam = $appNaam }
+            }
+        }
+    }
+    Write-Log ("Store-apps die automatisch starten: {0}" -f $nStore)
+
+    # ---------------------------------------------------------- processen
+    Set-Status 'Meten welke programma''s nu veel vragen (5 seconden)...' 20
+    $cpuVoor = @{}
+    foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $cpuVoor[$p.Id] = $p.CPU } }
+    Wait-Even 5
+    Update-Scherm
+    $sessie = (Get-Process -Id $PID).SessionId
+    $uitsluiten = @('Idle', 'System', 'Registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'LsaIso', 'svchost',
+        'dwm', 'explorer', 'fontdrvhost', 'sihost', 'ctfmon', 'Memory Compression', 'MsMpEng', 'NisSrv', 'SecurityHealthService',
+        'SecurityHealthSystray', 'SearchHost', 'SearchApp', 'SearchIndexer', 'StartMenuExperienceHost', 'ShellExperienceHost',
+        'RuntimeBroker', 'TextInputHost', 'audiodg', 'spoolsv', 'powershell', 'pwsh', 'powershell_ise', 'conhost', 'WindowsTerminal',
+        'OpenConsole', 'WmiPrvSE', 'dllhost', 'taskhostw', 'ApplicationFrameHost', 'SystemSettings', 'smartscreen', 'LockApp',
+        'Widgets', 'WidgetService', 'backgroundTaskHost', 'CompPkgSrv', 'MoUsoCoreWorker', 'TiWorker', 'TrustedInstaller',
+        'msedgewebview2', 'dasHost', 'unsecapp', 'PhoneExperienceHost', 'CrossDeviceService')
+
+    $rijen = foreach ($p in Get-Process) {
+        $pct = 0
+        if ($null -ne $p.CPU -and $cpuVoor.ContainsKey($p.Id)) { $pct = ($p.CPU - $cpuVoor[$p.Id]) / 5 / $kernen * 100 }
+        [pscustomobject]@{ Naam = $p.ProcessName; Id = $p.Id; Sessie = $p.SessionId; Mem = [double]$p.WorkingSet64; Cpu = $pct; Venster = $p.MainWindowHandle }
+    }
+    $groepen = @($rijen | Where-Object { $_.Sessie -eq $sessie -and $_.Id -ne $PID -and $uitsluiten -notcontains $_.Naam } |
+        Group-Object Naam | ForEach-Object {
+            [pscustomobject]@{
+                Naam         = $_.Name
+                Aantal       = $_.Count
+                Mem          = [double]($_.Group | Measure-Object Mem -Sum).Sum
+                Cpu          = [double]($_.Group | Measure-Object Cpu -Sum).Sum
+                HeeftVenster = [bool]($_.Group | Where-Object { $_.Venster -ne [IntPtr]::Zero })
+            }
+        })
+    foreach ($g in ($groepen | Sort-Object Mem -Descending | Select-Object -First 8)) {
+        Write-Log ("  {0,-28} {1,9}  {2,5:N1}% CPU" -f $g.Naam, (Format-Grootte $g.Mem), $g.Cpu)
+    }
+    foreach ($g in ($groepen | Where-Object { $_.Mem -ge 500MB -or $_.Cpu -ge 15 } | Sort-Object Mem -Descending | Select-Object -First 10)) {
+        $waarom = @()
+        if ($g.Mem -ge 500MB) { $waarom += "gebruikt nu $(Format-Grootte $g.Mem) geheugen" }
+        if ($g.Cpu -ge 15)    { $waarom += ('gebruikt nu {0:N0}% van de processor' -f $g.Cpu) }
+        if ($g.HeeftVenster) {
+            $risico = 'Laag'; $hoe = 'Het script vraagt het programma netjes te sluiten; heb je iets niet opgeslagen, dan krijg je de vraag om op te slaan.'
+        } else {
+            $risico = 'Middel'; $hoe = 'Het heeft geen venster en wordt daarom geforceerd gestopt.'
+        }
+        $impact = if ($g.Cpu -ge 30 -or ($g.Mem -ge 1GB -and $ramGebruiktPct -ge 80)) { 'Middel' } else { 'Klein' }
+        Add-Suggestie -Categorie 'Processen' -Titel "$($g.Naam) nu afsluiten" -Impact $impact -Risico $risico `
+            -Toelichting ("Dit programma {0}.`r`n`r`n{1}`r`n`r`nDit helpt alleen tot het programma weer start. Start het automatisch, zet het dan ook uit bij Opstarten." -f ($waarom -join ' en '), $hoe) `
+            -Actie $actProcesSluiten -Data @{ Naam = $g.Naam; Sessie = $sessie }
+    }
+
+    # ---------------------------------------------------------- schijven
+    Set-Status 'Schijven bekijken...' 30
+    $sysLetter = $env:SystemDrive.TrimEnd(':')
+    $sysDisk = $null
+    try {
+        $part = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop
+        $sysDisk = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
+    } catch { }
+    $soort = 'Onbekend'
+    if ($sysDisk) {
+        $soort = [string]$sysDisk.MediaType
+        if ($soort -notin 'HDD', 'SSD' -and [string]$sysDisk.BusType -eq 'NVMe') { $soort = 'SSD' }
+        Write-Log ("Systeemschijf: {0} ({1}, {2}), {3}" -f $sysDisk.FriendlyName, $soort, $sysDisk.BusType, $sysDisk.HealthStatus)
+    }
+
+    $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 0 })
+    $sysVrijPct = 100; $script:sysVrijTekst = ''
+    foreach ($s in $schijven) {
+        $pct = $s.AvailableFreeSpace / $s.TotalSize * 100
+        Write-Log ("  {0}  {1} vrij van {2}" -f $s.Name, (Format-Grootte $s.AvailableFreeSpace), (Format-Grootte $s.TotalSize))
+        if ($s.Name -eq ($env:SystemDrive + '\')) {
+            $sysVrijPct = $pct
+            $script:sysVrijTekst = '{0} {1} vrij van {2}' -f $env:SystemDrive, (Format-Grootte $s.AvailableFreeSpace), (Format-Grootte $s.TotalSize)
+            if ($pct -lt 15) {
+                Add-Suggestie -Categorie 'Opslag' -Titel "Schijf $env:SystemDrive is bijna vol (nog $([Math]::Round($pct))% vrij)" -Impact 'Hoog' `
+                    -Toelichting 'Onder ongeveer 15% vrije ruimte wordt Windows merkbaar trager. Vink de opruimregels in deze groep aan en verplaats grote bestanden.' `
+                    -Openen $openInstelling -Data @{ Uri = 'ms-settings:storagesense' } -OpenenTekst 'Opslaginstellingen'
+            }
+        } elseif ($pct -lt 10) {
+            Add-Suggestie -Categorie 'Opslag' -Titel "Schijf $($s.Name) is bijna vol" -Impact 'Klein' -Toelichting 'Ruim op of verplaats bestanden.'
+        }
+    }
+
+    # Alleen een harde schijf (HDD) defragmenteren. Een SSD heeft dat niet nodig, en de TRIM
+    # die een SSD wel nodig heeft, doet Windows zelf al op de achtergrond.
+    if ($soort -eq 'HDD') {
+        Add-Suggestie -Categorie 'Opslag' -Titel 'Harde schijf defragmenteren' -Impact 'Klein' -Risico 'Geen' `
+            -Toelichting 'Defragmenteert schijf C:. Dat kan lang duren. Windows doet dit normaal ook wekelijks zelf.' `
+            -Actie $actOptimaliseer -Data @{ Letter = $sysLetter; Soort = $soort } -Admin
+    }
+
+    # ---------------------------------------------------------- opruimen
+    Set-Status 'Op te ruimen bestanden meten...' 40
+    $vw = Get-VersnelVoorwerk
+    $grens = (Get-Date).AddDays(-1)
+    $nietNodig = "`r`n`r`nLet op: opruimen maakt de pc alleen sneller als de schijf bijna vol is. Dat is hier niet zo."
+    $opruimImpact = {
+        param([double]$Bytes)
+        if ($sysVrijPct -lt 15) { if ($Bytes -ge 1GB) { 'Hoog' } else { 'Middel' } } else { 'Klein' }
+    }
+    $extraTekst = if ($sysVrijPct -ge 15) { $nietNodig } else { '' }
+
+    $tempGebruiker = [IO.Path]::GetTempPath()
+    $g = [double]$vw.TempGebruiker
+    Write-Log ("Tijdelijke bestanden gebruiker: {0}" -f (Format-Grootte $g))
+    if ($g -ge 100MB) {
+        Add-Suggestie -Categorie 'Opslag' -Titel "Tijdelijke bestanden van jou opruimen (ca. $(Format-Grootte $g))" -Impact (& $opruimImpact $g) -Risico 'Laag' `
+            -Toelichting "Alleen bestanden ouder dan 24 uur in $tempGebruiker. Bestanden die in gebruik zijn, worden overgeslagen.$extraTekst" `
+            -Actie $actOpruimen -Data @{ Pad = $tempGebruiker }
+    }
+
+    if ($script:isAdmin) {
+        $tempWindows = Join-Path $env:windir 'Temp'
+        $g = [double]$vw.TempWindows
+        Write-Log ("Tijdelijke bestanden Windows: {0}" -f (Format-Grootte $g))
+        if ($g -ge 100MB) {
+            Add-Suggestie -Categorie 'Opslag' -Titel "Tijdelijke bestanden van Windows opruimen (ca. $(Format-Grootte $g))" -Impact (& $opruimImpact $g) -Risico 'Laag' `
+                -Toelichting "Alleen bestanden ouder dan 24 uur in $tempWindows.$extraTekst" `
+                -Actie $actOpruimen -Data @{ Pad = $tempWindows } -Admin
+        }
+    }
+    Update-Scherm
+
+    $prullenPaden = @($vw.PrullenPaden)
+    $g = [double]$vw.Prullenbak
+    Write-Log ("Prullenbak: {0}" -f (Format-Grootte $g))
+    if ($g -ge 200MB) {
+        Add-Suggestie -Categorie 'Opslag' -Titel "Prullenbak legen (ca. $(Format-Grootte $g))" -Impact (& $opruimImpact $g) -Risico 'Middel' `
+            -Toelichting "Wat in de prullenbak zit, is daarna echt weg. Kijk er eerst even in.$extraTekst" `
+            -Actie $actPrullenbak -Data @{ Paden = $prullenPaden; Grootte = $g }
+    }
+
+    if ($script:isAdmin) {
+        Set-Status 'Update-bestanden meten...' 50
+        $wuPad = Join-Path $env:windir 'SoftwareDistribution\Download'
+        $g = [double]$vw.WuDownload
+        Write-Log ("Downloads Windows Update: {0}" -f (Format-Grootte $g))
+        if ($g -ge 500MB) {
+            Add-Suggestie -Categorie 'Opslag' -Titel "Downloadmap van Windows Update legen (ca. $(Format-Grootte $g))" -Impact (& $opruimImpact $g) -Risico 'Laag' `
+                -Toelichting "Niet doen terwijl Windows Update bezig is. Windows downloadt wat het nog nodig heeft opnieuw.$extraTekst" `
+                -Actie $actUpdateCache -Data @{ Pad = $wuPad } -Admin
+        }
+
+        if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) {
+            $doPad = Join-Path $env:windir 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache'
+            $g = [double]$vw.DoCache
+            Write-Log ("Leveringsoptimalisatie: {0}" -f (Format-Grootte $g))
+            if ($g -ge 200MB) {
+                Add-Suggestie -Categorie 'Opslag' -Titel "Opgeslagen update-stukjes wissen (ca. $(Format-Grootte $g))" -Impact (& $opruimImpact $g) -Risico 'Geen' `
+                    -Toelichting "Cache van Leveringsoptimalisatie: delen van updates die Windows bewaart om met andere pc's te delen.$extraTekst" `
+                    -Actie $actDoCache -Admin
+            }
+        }
+
+        Add-Suggestie -Categorie 'Opslag' -Titel 'Oude versies van Windows-onderdelen opruimen' -Impact $(if ($sysVrijPct -lt 15) { 'Middel' } else { 'Klein' }) -Risico 'Laag' `
+            -Toelichting "Ruimt met DISM vervangen versies van Windows-onderdelen op. Duurt 5 tot 30 minuten. Hoeveel ruimte het oplevert, is vooraf niet te zeggen. Daarna kun je reeds geinstalleerde updates niet meer verwijderen.$extraTekst" `
+            -Actie $actDism -Admin
+    }
+
+    $hiber = Get-Item -LiteralPath "$env:SystemDrive\hiberfil.sys" -Force -ErrorAction SilentlyContinue
+    if ($hiber -and $sysVrijPct -lt 15 -and $hiber.Length -ge 2GB) {
+        Add-Suggestie -Categorie 'Opslag' -Titel "Sluimerstand uitzetten (maakt $(Format-Grootte $hiber.Length) vrij)" -Impact 'Middel' -Risico 'Middel' `
+            -Toelichting 'Daarmee verdwijnen ook Sluimerstand en Snel opstarten; een koude start kan iets langer duren. De gewone slaapstand blijft werken. Terug te zetten met de knop Wijzigingen terugdraaien.' `
+            -Actie $actSlaapstandUit -Admin
+    }
+
+    Set-Status 'Grote bestanden zoeken...' 60
+    $downloads = $vw.DownloadsPad
+    $groot = @($vw.Groot)
+    if ($groot.Count -gt 0) {
+        $som = [double]($groot | Measure-Object Length -Sum).Sum
+        $regels = ($groot | ForEach-Object { '{0,9}   {1}' -f (Format-Grootte $_.Length), $_.FullName }) -join "`r`n"
+        foreach ($f in $groot) { Write-Log ("Groot bestand: {0} {1}" -f (Format-Grootte $f.Length), $f.FullName) }
+        Add-Suggestie -Categorie 'Opslag' -Titel "Grote bestanden nalopen ($($groot.Count) stuks, samen $(Format-Grootte $som))" -Impact (& $opruimImpact $som) `
+            -Toelichting "BitFit verwijdert nooit je eigen bestanden. Verplaats ze (bijv. naar de NAS) of verwijder ze zelf:`r`n`r`n$regels" `
+            -Openen $openVerkenner -Data @{ Selecteer = $groot[0].FullName } -OpenenTekst 'Grootste tonen'
+    }
+    $dlGrootte = [double]$vw.Downloads
+    if ($dlGrootte -ge 5GB) {
+        Add-Suggestie -Categorie 'Opslag' -Titel "Map Downloads is $(Format-Grootte $dlGrootte)" -Impact (& $opruimImpact $dlGrootte) `
+            -Toelichting 'Oude installatiebestanden en downloads kunnen vaak weg. Sorteer in Verkenner op grootte. BitFit verwijdert hier niets.' `
+            -Openen $openVerkenner -Data @{ Map = $downloads } -OpenenTekst 'Downloads openen'
+    }
+
+    # ---------------------------------------------------------- wisselbestand
+    Set-Status 'Wisselbestand bekijken...' 72
+    try {
+        $pfs = @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)
+        $autoPf = [bool]$cs.AutomaticManagedPagefile
+        $soorten = @{}
+        foreach ($s in $schijven) { $l = $s.Name.Substring(0, 1); $soorten[$l] = Get-SchijfSoort $l }
+        $heeftSsd = @($soorten.Values | Where-Object { $_ -like '*SSD' }).Count -gt 0
+        $pfTekst = @($pfs | ForEach-Object { '{0} ({1}, {2:N1} GB, hoogste gebruik {3:N1} GB)' -f $_.Name, $soorten[([string]$_.Name).Substring(0, 1)], ($_.AllocatedBaseSize / 1024), ($_.PeakUsage / 1024) }) -join "`r`n"
+        Write-Log ("Wisselbestand: automatisch={0}; {1}" -f $autoPf, ($pfTekst -replace "`r`n", '; '))
+        $openPf = { param($d) Start-Process -FilePath "$env:windir\System32\SystemPropertiesPerformance.exe" }
+        $hoe = "Zo pas je het aan: Prestatieopties > tabblad Geavanceerd > Virtueel geheugen > Wijzigen. Daarna is een herstart nodig."
+        $opHdd = @($pfs | Where-Object { $soorten[([string]$_.Name).Substring(0, 1)] -eq 'HDD' })
+        if ($pfs.Count -eq 0) {
+            Add-Suggestie -Categorie 'Opslag' -Titel 'Er is geen wisselbestand' -Impact 'Middel' `
+                -Toelichting "Windows gebruikt het wisselbestand als het geheugen vol raakt. Zonder wisselbestand kunnen programma's dan vastlopen of foutmeldingen geven. Zet 'Wisselbestandsgrootte automatisch beheren voor alle stations' aan.`r`n`r`n$hoe" `
+                -Openen $openPf -OpenenTekst 'Prestatieopties openen'
+        } elseif ($opHdd.Count -and $heeftSsd) {
+            Add-Suggestie -Categorie 'Opslag' -Titel "Wisselbestand staat op een harde schijf ($(($opHdd | ForEach-Object { ([string]$_.Name).Substring(0, 2) }) -join ', '))" -Impact 'Middel' `
+                -Toelichting "Het wisselbestand staat op een draaiende harde schijf, terwijl deze pc ook een SSD heeft. Als het geheugen vol raakt, wordt alles daardoor extra traag. Zet het wisselbestand op de SSD (meestal C:) en op de harde schijf op 'Geen wisselbestand'.`r`n`r`nNu:`r`n$pfTekst`r`n`r`n$hoe" `
+                -Openen $openPf -OpenenTekst 'Prestatieopties openen'
+        } elseif (-not $autoPf -and @($pfs | Where-Object { $_.AllocatedBaseSize -gt 0 -and $_.PeakUsage -ge 0.8 * $_.AllocatedBaseSize }).Count) {
+            Add-Suggestie -Categorie 'Opslag' -Titel 'Wisselbestand is handmatig ingesteld en raakt vol' -Impact 'Middel' `
+                -Toelichting "Het wisselbestand heeft een vaste grootte en is al bijna helemaal gebruikt geweest. Dan kunnen programma's vastlopen. Laat Windows de grootte automatisch beheren.`r`n`r`nNu:`r`n$pfTekst`r`n`r`n$hoe" `
+                -Openen $openPf -OpenenTekst 'Prestatieopties openen'
+        } elseif (-not $autoPf) {
+            Add-Suggestie -Categorie 'Opslag' -Titel 'Wisselbestand is handmatig ingesteld' -Impact 'Klein' `
+                -Toelichting "Prima als je dat bewust zo hebt gedaan. Anders is 'automatisch beheren' de veiligste keuze: Windows maakt het dan groter als dat nodig is.`r`n`r`nNu:`r`n$pfTekst`r`n`r`n$hoe" `
+                -Openen $openPf -OpenenTekst 'Prestatieopties openen'
+        } else {
+            Add-Suggestie -Categorie 'Opslag' -Titel 'Wisselbestand: in orde' -Impact 'Geen' `
+                -Toelichting "Windows beheert het wisselbestand automatisch, en het staat op de snelste schijf. Verplaatsen levert niets op.`r`n`r`nNu:`r`n$pfTekst" `
+                -Openen $openPf -OpenenTekst 'Prestatieopties openen'
+        }
+    } catch {
+        Write-Log "Wisselbestand: $($_.Exception.Message)"
+    }
+
+    # ---------------------------------------------------------- services
+    Set-Status 'Services bekijken...' 75
+    $serviceKandidaten = @(
+        @{ Naam = 'DiagTrack';  Omschr = 'Telemetrie: stuurt gebruiksgegevens naar Microsoft'; Risico = 'Laag' },
+        @{ Naam = 'MapsBroker'; Omschr = 'Downloadbeheer voor offline kaarten';                 Risico = 'Laag' },
+        @{ Naam = 'Fax';        Omschr = 'Faxservice';                                          Risico = 'Laag' },
+        @{ Naam = 'RetailDemo'; Omschr = 'Demonstratiemodus voor winkels';                      Risico = 'Geen' }
+    )
+    if ($soort -eq 'HDD') {
+        $serviceKandidaten += @{ Naam = 'WSearch'; Omschr = 'Zoekindexering. Zoeken in Start, Verkenner en Outlook wordt daarna trager'; Risico = 'Middel' }
+    }
+    foreach ($k in $serviceKandidaten) {
+        $modus = Get-ServiceStartModus $k.Naam
+        if ($modus -in 'auto', 'delayed-auto') {
+            Add-Suggestie -Categorie 'Services' -Titel "$($k.Omschr) ($($k.Naam))" -Impact 'Klein' -Risico $k.Risico `
+                -Toelichting "Start nu automatisch. Het script zet hem op 'handmatig': dan start hij alleen nog als Windows hem nodig heeft. De winst is klein. Terug te zetten met de knop Wijzigingen terugdraaien." `
+                -Actie $actServiceHandmatig -Data @{ Naam = $k.Naam } -Admin
+        }
+    }
+
+    # ---------------------------------------------------------- energie en weergave
+    Set-Status 'Instellingen bekijken...' 82
+    $GUID_ZUINIG = 'a1841308-3541-4fab-bc81-f71556f20b4a'
+    $GUID_BAL    = '381b4222-f694-41f0-9685-ff5bb260df2e'
+    $GUID_HOOG   = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+    $actiefTekst = (& powercfg.exe /getactivescheme) -join ' '
+    $actiefGuid  = if ($actiefTekst -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $Matches[1].ToLower() } else { $null }
+    $actiefNaam  = if ($actiefTekst -match '\(([^)]+)\)\s*$') { $Matches[1] } else { $actiefGuid }
+    $schemas     = (& powercfg.exe /list) -join "`n"
+    $accu        = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+    Write-Log "Energieschema: $actiefNaam"
+
+    if ($actiefGuid -eq $GUID_ZUINIG) {
+        Add-Suggestie -Categorie 'Instellingen' -Titel 'Energieschema van Energiebesparing naar Gebalanceerd' -Impact 'Middel' -Risico 'Laag' `
+            -Toelichting 'Energiebesparing remt de processor af. Gebalanceerd geeft vol vermogen wanneer het nodig is.' `
+            -Actie $actEnergie -Data @{ Nieuw = $GUID_BAL; NieuwNaam = 'Gebalanceerd'; Oud = $actiefGuid; OudNaam = $actiefNaam }
+    } elseif (-not $accu -and $actiefGuid -eq $GUID_BAL -and $schemas -match $GUID_HOOG) {
+        Add-Suggestie -Categorie 'Instellingen' -Titel 'Energieschema Hoge prestaties' -Impact 'Klein' -Risico 'Laag' `
+            -Toelichting 'Iets snellere reactie, iets hoger stroomverbruik. Alleen zinvol op een pc zonder accu.' `
+            -Actie $actEnergie -Data @{ Nieuw = $GUID_HOOG; NieuwNaam = 'Hoge prestaties'; Oud = $actiefGuid; OudNaam = $actiefNaam }
+    }
+    if ($accu -and $build -ge 22000) {
+        Add-Suggestie -Categorie 'Instellingen' -Titel 'Energiestand op "Beste prestaties" zetten' -Impact 'Klein' `
+            -Toelichting 'Instellingen > Systeem > Energie en batterij > Energiestand. Kies voor netstroom "Beste prestaties". Het script kan dit niet betrouwbaar zelf instellen.' `
+            -Openen $openInstelling -Data @{ Uri = 'ms-settings:powersleep' } -OpenenTekst 'Instellingen openen'
+    }
+
+    $zwak = ($ramGB -le 8) -or ($kernen -le 4)
+    $persKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    $transp = (Get-ItemProperty -LiteralPath $persKey -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency
+    if ($zwak -and $transp -eq 1) {
+        Add-Suggestie -Categorie 'Instellingen' -Titel 'Doorzichtige effecten uitzetten' -Impact 'Klein' -Risico 'Geen' `
+            -Toelichting 'Bespaart wat grafisch werk op een lichtere pc. Terug te zetten met de knop Wijzigingen terugdraaien.' `
+            -Actie $actTransparantie -Data @{ Key = $persKey }
+    }
+    if ($zwak) {
+        Add-Suggestie -Categorie 'Instellingen' -Titel 'Animaties en visuele effecten beperken' -Impact 'Klein' -Risico 'Geen' `
+            -Toelichting 'Opent het venster Prestatieopties, waar je zelf kiest. Minder animaties maakt vensters vlotter op een lichtere pc.' `
+            -Actie $actVisueleEffecten
+    }
+
+    # ---------------------------------------------------------- hardware: upgrade-advies met kosten en baten
+    Set-Status 'Hardware bekijken...' 88
+    $merkModel = ('{0} {1}' -f ([string]$cs.Manufacturer).Trim(), ([string]$cs.Model).Trim()).Trim()
+    $advies = @()   # voor de conclusie: @{ Naam; Impact; Verdict; Score }
+    $rangImpact = @{ 'Hoog' = 3; 'Middel' = 2; 'Klein' = 1; 'Geen' = 0 }
+    $prijsNoot = 'Prijzen zijn een indicatie (december 2026) en schommelen sterk; kijk de actuele prijs na, bijvoorbeeld in de Tweakers Pricewatch.'
+
+    # --- Moederbord en BIOS
+    try {
+        $bord = Get-CimInstance Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1
+        $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
+        $bordNaam = ('{0} {1}' -f ([string]$bord.Manufacturer).Trim(), ([string]$bord.Product).Trim()).Trim()
+        $biosDatum = $(if ($bios -and $bios.ReleaseDate) { [datetime]$bios.ReleaseDate } else { $null })
+        $biosTekst = $(if ($bios) { "BIOS-versie $(([string]$bios.SMBIOSBIOSVersion).Trim())" + $(if ($biosDatum) { " van {0:dd-MM-yyyy}" -f $biosDatum } else { '' }) + '.' } else { 'De BIOS-versie kon BitFit niet lezen.' })
+        $biosOud = ($biosDatum -and $biosDatum -lt (Get-Date).AddYears(-3))
+        $maxGB = $null
+        try { $arr = Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Select-Object -First 1; $kb = [double]$(if ($arr.MaxCapacityEx) { $arr.MaxCapacityEx } else { $arr.MaxCapacity }); if ($kb -gt 0) { $maxGB = [Math]::Round($kb / 1MB) } } catch { }
+        $bordUitleg = $(if ($accu) {
+            "In een laptop is het moederbord niet te vervangen; het bepaalt welk geheugen, welke SSD en welke aansluitingen er kunnen."
+        } else {
+            "Het moederbord bepaalt wat je kunt uitbreiden: hoeveel geheugen, welke SSD-aansluitingen (NVMe en welke generatie) en welke processors passen. Alleen het moederbord vervangen loont bijna nooit: meestal moeten processor en geheugen dan ook nieuw, en dan is een nieuwe pc vaak voordeliger."
+        })
+        $maxTekst = $(if ($maxGB) { " Volgens Windows kan het moederbord maximaal $maxGB GB geheugen aan (die waarde is niet altijd juist; kijk ook bij de fabrikant)." } else { '' })
+        $biosAdvies = $(if ($biosOud) { "`r`n`r`nDe BIOS is ouder dan drie jaar. Kijk op de website van $(([string]$bord.Manufacturer).Trim()) of er een nieuwere is: die lost vaak stabiliteits- en beveiligingsproblemen op. Een BIOS-update installeert BitFit niet; doe die alleen met de stekker erin en volg de instructies van de fabrikant precies." } else { '' })
+        Add-Suggestie -Categorie 'Hardware' -Titel ("Moederbord: {0}" -f $(if ($bordNaam) { $bordNaam } else { $merkModel })) -Impact $(if ($biosOud) { 'Klein' } else { 'Geen' }) -Kosten '' `
+            -Verdict $(if ($accu) { 'Niet te vervangen' } elseif ($biosOud) { 'BIOS nakijken' } else { 'Niet zinvol' }) -Volgorde 10 `
+            -Toelichting ("{0}{1}`r`n`r`n{2}{3}" -f $bordUitleg, $maxTekst, $biosTekst, $biosAdvies)
+    } catch { }
+
+    # --- 1. Geheugen
+    $sloten = [int](Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue | Measure-Object -Property MemoryDevices -Sum).Sum
+    $commitGB = $null
+    try {
+        $pm = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
+        $commitGB = [Math]::Round([double]$pm.CommittedBytes / 1GB, 1)
+    } catch { }
+    $kanGeheugen = "Volgens Windows: $($modules.Count) geheugenmodule(s) en $sloten sloten. Daaruit is niet zeker af te leiden of je het geheugen kunt uitbreiden: bij veel dunne laptops zit het vastgesoldeerd en kan het niet. Controleer het typenummer ($merkModel) bij de fabrikant of met de geheugenadviseur van Crucial voor je iets koopt."
+    $druk = $(if ($commitGB) { "Vastgelegd geheugen (wat programma's nu samen nodig hebben): $commitGB GB van $ramGB GB." } else { '' })
+    if ($ramGB -lt 7.5) {
+        $gImpact = 'Hoog'; $gVerdict = 'Goed, als uitbreiden kan'
+        $gWaarom = "Minder dan 8 GB is krap voor Windows 11 met een browser."
+    } elseif ($ramGB -lt 16 -and ($ramGebruiktPct -ge 80 -or ($commitGB -and $commitGB -ge $ramGB))) {
+        $gImpact = 'Middel'; $gVerdict = 'Redelijk, als uitbreiden kan'
+        $gWaarom = "Tijdens de meting was $ramGebruiktPct% van het geheugen in gebruik. Windows schrijft dan gegevens naar de schijf en alles wordt trager."
+    } elseif ($ramGB -lt 16) {
+        $gImpact = 'Klein'; $gVerdict = 'Matig'
+        $gWaarom = "Tijdens de meting was $ramGebruiktPct% in gebruik. Komt dat bij normaal werk vaak boven de 80% (Taakbeheer > Prestaties > Geheugen), dan helpt meer geheugen wel."
+    } else {
+        $gImpact = 'Geen'; $gVerdict = 'Niet zinvol'
+        $gWaarom = "$ramGB GB is ruim voldoende voor normaal gebruik."
+    }
+    Add-Suggestie -Categorie 'Hardware' -Titel ("Meer geheugen (nu {0} GB)" -f $ramGB) -Impact $gImpact -Kosten 'prijs wisselt sterk' -Verdict $gVerdict -Volgorde 40 `
+        -Toelichting ("{0} {1}`r`n`r`nWat je merkt: meer tabbladen en programma's tegelijk open zonder dat de pc gaat haperen. Een enkel programma wordt er niet sneller van.`r`n`r`nKan het? {2}`r`n`r`nKosten: geheugen (DDR4 en DDR5) is sinds 2025 fors duurder geworden. Reken voor 8 tot 16 GB op enkele tientallen tot ruim honderd euro, plus eventueel montage. {3}" -f $gWaarom, $druk, $kanGeheugen, $prijsNoot) `
+        -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
+    $advies += @{ Naam = 'Meer geheugen'; Impact = $gImpact; Verdict = $gVerdict }
+
+    # --- 2. SSD
+    $bus = $(if ($sysDisk) { [string]$sysDisk.BusType } else { '' })
+    $schijfNaam = $(if ($sysDisk) { ([string]$sysDisk.FriendlyName).Trim() } else { 'onbekend' })
+    if ($soort -eq 'HDD') {
+        $sImpact = 'Hoog'; $sVerdict = 'Zeer goed'
+        $sTekst = "Windows staat op een draaiende harde schijf ($schijfNaam). Een SSD is meestal de grootste snelheidswinst die er is: opstarten en programma's openen gaan vele malen sneller."
+    } elseif ($soort -eq 'SSD' -and $bus -eq 'NVMe') {
+        if ($sysVrijPct -lt 15) {
+            $sImpact = 'Klein'; $sVerdict = 'Alleen voor ruimte'
+            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam). Een snellere SSD merk je in dagelijks gebruik nauwelijks. Een grotere SSD helpt wel tegen de volle schijf (nu $([Math]::Round($sysVrijPct))% vrij); eerst opruimen is goedkoper."
+        } else {
+            $sImpact = 'Geen'; $sVerdict = 'Niet zinvol'
+            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam) met genoeg vrije ruimte. Een snellere SSD merk je in dagelijks gebruik nauwelijks."
+        }
+    } elseif ($soort -eq 'SSD') {
+        $sImpact = 'Klein'; $sVerdict = 'Matig'
+        $sTekst = "Er zit een SATA-SSD in ($schijfNaam). Een NVMe-SSD is op papier sneller, maar bij opstarten en programma's openen is het verschil klein. Alleen zinvol als de laptop een NVMe-slot heeft."
+    } else {
+        $sImpact = 'Klein'; $sVerdict = 'Eerst nagaan'
+        $sTekst = 'BitFit kan het schijftype niet vaststellen. Kijk zelf in Taakbeheer > Prestaties > Schijf 0. Staat daar HDD, dan is een SSD de grootste verbetering.'
+    }
+    Add-Suggestie -Categorie 'Hardware' -Titel 'Meer opslag: nieuwe of grotere SSD' -Impact $sImpact -Kosten 'ca. € 65-200 (1 TB)' -Verdict $sVerdict -Volgorde 50 `
+        -Toelichting ("{0}`r`n`r`nWat je merkt: opstarten, programma's openen en bestanden zoeken. Op een pc die al een SSD heeft, verandert er weinig.`r`n`r`nKosten: een 1 TB NVMe-SSD kost ongeveer € 65 tot € 200, plus eventueel montage en het overzetten van Windows. {1}" -f $sTekst, $prijsNoot) `
+        -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
+    $advies += @{ Naam = 'SSD'; Impact = $sImpact; Verdict = $sVerdict }
+
+    # --- Schijfgezondheid (SMART-gegevens die de schijf zelf bijhoudt)
+    Set-Status 'Schijfgezondheid lezen...' 90
+    $schijfRegels = @(); $slecht = @(); $letop = @()
+    try {
+        foreach ($pd in @(Get-PhysicalDisk -ErrorAction Stop)) {
+            $rc = $null
+            try { $rc = $pd | Get-StorageReliabilityCounter -ErrorAction Stop } catch { }
+            $naamPd = ([string]$pd.FriendlyName).Trim()
+            $letters = @()
+            try { $letters = @(Get-Partition -DiskNumber ([int]$pd.DeviceId) -ErrorAction Stop | Where-Object { $_.DriveLetter -and [string]$_.DriveLetter -match '[A-Z]' } | ForEach-Object { "$($_.DriveLetter):" } | Sort-Object) } catch { }
+            $soortPd = $(if ([string]$pd.BusType -eq 'NVMe') { 'NVMe-SSD' } elseif ([string]$pd.MediaType -eq 'SSD') { 'SSD' } elseif ([string]$pd.MediaType -eq 'HDD') { 'HDD' } elseif ([string]$pd.BusType -eq 'USB') { 'USB' } else { '' })
+            $waar = $(if ($letters.Count) { $letters -join ' ' } else { 'geen letter' })
+            $label = "$waar $naamPd" + $(if ($soortPd) { " ($soortPd)" } else { '' })
+            $delen = @("status $($pd.HealthStatus)")
+            $slijt = $null; $fouten = $null
+            if ($rc) {
+                if ($null -ne $rc.Wear -and $soortPd -ne 'HDD') { $slijt = [int]$rc.Wear; $delen += "slijtage $slijt%" }
+                if ($rc.Temperature) { $delen += "temperatuur $($rc.Temperature) °C" }
+                if ($rc.PowerOnHours) { $delen += "$($rc.PowerOnHours) uur aan geweest" }
+                $fouten = [int64]$rc.ReadErrorsUncorrected + [int64]$rc.WriteErrorsUncorrected
+                $delen += "$fouten onherstelbare lees-/schrijffouten"
+            } else {
+                $delen += 'details niet beschikbaar'
+            }
+            $kort = $(if ($letters.Count) { "$($letters -join ' ') $naamPd" } else { $naamPd })
+            if ([string]$pd.HealthStatus -ne 'Healthy' -or $fouten -gt 0 -or $slijt -ge 90) {
+                $slecht += $kort
+                $schijfRegels += ("{0} {1}: {2}   << PROBLEEM" -f [char]0x26A0, $label, ($delen -join ', '))
+            } else {
+                if ($slijt -ge 70) { $letop += $kort }
+                $schijfRegels += "- ${label}: $($delen -join ', ')"
+            }
+        }
+    } catch {
+        $schijfRegels += "- Kon de schijfgegevens niet lezen: $($_.Exception.Message)"
+    }
+    if ($slecht.Count) {
+        $hImpact = 'Hoog'; $hVerdict = 'Back-up maken en vervangen'; $hKosten = 'ca. € 65-200 (1 TB)'
+        $hTitel = "    ↳ Schijf met problemen: $($slecht -join ', ')"
+        $hTekst = ("{0} {1} meldt problemen of is bijna versleten (rood hieronder). Zet wat erop staat meteen veilig, bijvoorbeeld op de NAS, en vervang de schijf. Een falende schijf maakt alles traag en je kunt gegevens kwijtraken.`r`n`r`nOnherstelbare lees-/schrijffouten betekenen dat de schijf stukken niet meer kon lezen of schrijven. Dat wordt meestal erger, niet beter." -f [char]0x26A0, ($slecht -join ' en '))
+        $advies += @{ Naam = 'Schijf vervangen'; Impact = 'Hoog'; Verdict = $hVerdict }
+    } elseif ($letop.Count) {
+        $hImpact = 'Klein'; $hVerdict = 'In de gaten houden'; $hKosten = ''
+        $hTitel = "    ↳ Schijfgezondheid: flink gebruikt ($($letop -join ', '))"
+        $hTekst = 'De schijf is voor meer dan 70% versleten volgens zijn eigen tellers. Nu nog geen probleem; houd een recente back-up bij.'
+    } else {
+        $hImpact = 'Geen'; $hVerdict = 'In orde'; $hKosten = ''
+        $hTitel = '    ↳ Schijfgezondheid: in orde'
+        $hTekst = 'De schijf meldt geen problemen. Vervangen levert geen snelheid op.'
+    }
+    Add-Suggestie -Categorie 'Hardware' -Titel $hTitel -Impact $hImpact -Kosten $hKosten -Verdict $hVerdict -Volgorde 51 -TitelRood:($slecht.Count -gt 0) `
+        -Toelichting ("{0}`r`n`r`nWat de schijf zelf bijhoudt (SMART):`r`n{1}`r`n`r`nSlijtage is bij een SSD het deel van de verwachte levensduur dat op is; niet elke schijf geeft dit door. De snelheid meet je met de regel Schijven meten in deze groep." -f $hTekst, ($schijfRegels -join "`r`n"))
+
+    # --- 3. Accu (alleen bij een laptop)
+    if ($accu) {
+        $ontwerp = $null; $vol = $null
+        try {
+            $ontwerp = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop)[0].DesignedCapacity)
+            $vol = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop)[0].FullChargedCapacity)
+        } catch { }
+        $pctOver = $(if ($ontwerp -gt 0 -and $null -ne $vol) { [Math]::Round($vol / $ontwerp * 100) } else { $null })
+        $cycli = $null
+        try { $cycli = [int](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction Stop)[0].CycleCount) } catch { }
+        $leeg = ($accu.EstimatedChargeRemaining -le 5 -and $accu.BatteryStatus -eq 2)
+        $staat = $(if ($null -ne $pctOver) { "De accu kan nog $pctOver% van de oorspronkelijke lading vasthouden." } else { 'Hoeveel de accu nog kan vasthouden, kon BitFit niet lezen.' })
+        if ($leeg) { $staat = 'Wat Windows over de capaciteit meldt, is bij een accu die niet laadt niet betrouwbaar.' }
+        if ($cycli -gt 0) { $staat += " Laadcycli tot nu toe: $cycli." }
+        if ($leeg) {
+            $aImpact = 'Klein'; $aVerdict = 'Goed'
+            $aTekst = "De accu staat op $($accu.EstimatedChargeRemaining)% terwijl de laptop aan de lader hangt: hij laadt niet en lijkt defect. $staat`r`n`r`nSnelheid: sommige laptops remmen de processor af als de accu niet kan bijspringen bij piekbelasting. Of dat bij deze laptop gebeurt, kan BitFit niet meten; reken op weinig tot matig verschil.`r`n`r`nDe grootste winst zit ergens anders: zonder werkende accu gaat de laptop direct uit als de stekker eruit gaat, ook midden in een update. Firmware- en BIOS-updates hebben bovendien een werkende accu nodig."
+        } elseif ($null -ne $pctOver -and $pctOver -lt 60) {
+            $aImpact = 'Klein'; $aVerdict = 'Goed als je vaak zonder stekker werkt'
+            $aTekst = "$staat Hij gaat dus merkbaar korter mee. Voor de snelheid maakt een nieuwe accu meestal weinig uit; voor de gebruiksduur zonder stekker veel."
+        } else {
+            $aImpact = 'Geen'; $aVerdict = 'Niet nodig'
+            $aTekst = "$staat Een nieuwe accu maakt de laptop niet sneller."
+        }
+        Add-Suggestie -Categorie 'Hardware' -Titel 'Nieuwe accu' -Impact $aImpact -Kosten 'ca. € 35-150' -Verdict $aVerdict -Volgorde 60 `
+            -Toelichting ("{0}`r`n`r`nMet de knop Accurapport openen maakt Windows een uitgebreid rapport (capaciteit, laadcycli, gebruik van de laatste twee weken).`r`n`r`nKosten: een losse vervangaccu kost ongeveer € 35 tot € 100. Met montage via de fabrikant of een reparateur kom je eerder uit op € 100 tot € 150. Koop een accu met precies het typenummer van de oude (staat op de accu zelf). {1}" -f $aTekst, $prijsNoot) `
+            -Openen $openAccurapport -OpenenTekst 'Accurapport openen'
+        $advies += @{ Naam = 'Nieuwe accu'; Impact = $aImpact; Verdict = $aVerdict; Accu = $true; Leeg = $leeg }
+    }
+
+    # --- 4. Processor
+    if ($kernen -le 2) {
+        Add-Suggestie -Categorie 'Hardware' -Titel 'De processor is de beperkende factor' -Impact 'Middel' -Kosten 'andere pc' -Verdict 'Alleen bij vervanging' -Volgorde 20 `
+            -Toelichting "$($cpu.Name.Trim()) met $kernen logische kernen. In een laptop is de processor niet te vervangen; dan is een andere pc de enige echte oplossing."
+    } else {
+        Add-Suggestie -Categorie 'Hardware' -Titel ("Processor: {0}" -f ([string]$cpu.Name).Trim()) -Impact 'Geen' -Kosten '' -Verdict $(if ($accu) { 'Niet te vervangen' } else { 'Niet zinvol' }) -Volgorde 20 `
+            -Toelichting ("{0} met {1} logische kernen. Daarmee is de processor voor normaal gebruik niet wat de pc traag maakt.`r`n`r`n{2}" -f ([string]$cpu.Name).Trim(), $kernen, $(if ($accu) { 'In een laptop is de processor niet te vervangen.' } else { 'In een desktop kan een andere processor alleen als hij in hetzelfde moederbord past (zelfde voet en BIOS-ondersteuning). Dat loont zelden: geheugen of een SSD geeft voor minder geld meer winst.' }))
+    }
+
+    # --- Snelheid van de opslag meten (op verzoek, met het Windows-hulpmiddel WinSAT)
+    Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Schijven meten: dubbelklik hier, of klik en gebruik de knop rechts' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 52 `
+        -Toelichting ("Dubbelklik op deze regel, of klik op de knop Schijven meten rechts naast deze uitleg.`r`n`r`nBitFit meet met WinSAT, een hulpmiddel dat in Windows zit, hoe snel elke interne schijf leest en schrijft. Duurt ongeveer een halve minuut per schijf; sluit zware programma's voor een eerlijke meting.`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s. Een SSD die veel lager uitkomt, zit vaak bijna vol, is oud of zit in een langzamere aansluiting.{0}" -f $script:laatsteMeting) `
+        -Openen $script:openOpslagMeten -OpenenTekst 'Schijven meten'
+
+    # --- Wifi
+    $isLaptop = [bool]$accu
+    $app = $vw.Apparaten
+    if (-not $app) { $app = [pscustomobject]@{ Wlan = ''; WlanNu = ''; Eth = @(); Usb = @(); Bt = @(); Gpu = @() } }
+    try {
+        $drv = [string]$app.Wlan
+        $int = [string]$app.WlanNu
+        $soortWifi = @{ 'be' = 7; 'ax' = 6; 'ac' = 5; 'n' = 4; 'g' = 3; 'a' = 2; 'b' = 1 }
+        $kan = @([regex]::Matches($drv, '802\.11(be|ax|ac|n|g|a|b)\b') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        if ($kan.Count) {
+            $beste = ($kan | Sort-Object { $soortWifi[$_] } -Descending)[0]
+            $nuM = [regex]::Match($int, '802\.11(be|ax|ac|n|g|a|b)\b')
+            $wifiNaam = @{ 'be' = 'wifi 7'; 'ax' = 'wifi 6/6E'; 'ac' = 'wifi 5'; 'n' = 'wifi 4'; 'g' = 'oude wifi (g)'; 'a' = 'oude wifi (a)'; 'b' = 'oude wifi (b)' }
+            $nuTekst = $(if ($nuM.Success) { "Nu verbonden via $($wifiNaam[$nuM.Groups[1].Value])." } else { 'Nu niet via wifi verbonden.' })
+            if ($soortWifi[$beste] -ge 6) {
+                Add-Suggestie -Categorie 'Hardware' -Titel "Wifi: $($wifiNaam[$beste]) (in orde)" -Impact 'Geen' -Kosten '' -Verdict 'Niet nodig' -Volgorde 61 `
+                    -Toelichting "De wifi-kaart ondersteunt $($wifiNaam[$beste]). $nuTekst Een nieuwere kaart levert alleen iets op met een router die wifi 7 heeft, en dan vooral dicht bij die router."
+            } else {
+                $wImpact = $(if ($soortWifi[$beste] -le 4) { 'Middel' } else { 'Klein' })
+                Add-Suggestie -Categorie 'Hardware' -Titel "Wifi: alleen $($wifiNaam[$beste])" -Impact $wImpact -Kosten 'ca. € 40-60' -Verdict 'Alleen als je router wifi 6 heeft' -Volgorde 61 `
+                    -Toelichting ("De wifi-kaart kan maximaal {0}. {1}`r`n`r`nEen wifi 6-adapter maakt internet en kopiëren naar de NAS sneller, maar alleen als je router ook wifi 6 heeft. Snel en eenvoudig: een USB-adapter in een USB 3-poort (ongeveer € 40 tot € 60). In een desktop kan ook een insteekkaart{2}.`r`n`r`nWil je het snelst: gebruik een netwerkkabel." -f $wifiNaam[$beste], $nuTekst, $(if ($isLaptop) { '; in een laptop zit de wifi-kaart soms vastgesoldeerd' } else { '' }))
+                if ($wImpact -eq 'Middel') { $advies += @{ Naam = 'Snellere wifi'; Impact = $wImpact; Verdict = 'Alleen als je router wifi 6 heeft' } }
+            }
+        }
+    } catch { }
+
+    # --- Netwerkpoort (ethernet)
+    try {
+        $eth = @($app.Eth | Where-Object { $_ })
+        $ethUp = @($eth | Where-Object { $_.Status -eq 'Up' })
+        if ($ethUp.Count) {
+            $snelst = ($ethUp | Sort-Object Bps -Descending)[0]
+            $mbit = [double]$snelst.Bps / 1e6
+            if ($mbit -lt 1000) {
+                Add-Suggestie -Categorie 'Hardware' -Titel "Netwerkkabel loopt maar op $([Math]::Round($mbit)) Mbit/s" -Impact 'Middel' -Kosten 'netwerkkabel' -Verdict 'Eerst de kabel vervangen' -Volgorde 62 `
+                    -Toelichting "De netwerkpoort ($($snelst.Naam)) is verbonden op $([Math]::Round($mbit)) Mbit/s. Bijna elke poort kan 1 Gbit/s. Vaak ligt het aan een oude of beschadigde kabel, of aan een oude switch of router. Probeer eerst een andere kabel (Cat 5e of Cat 6) en een andere poort op de router."
+                $advies += @{ Naam = 'Netwerkkabel vervangen'; Impact = 'Middel'; Verdict = 'Goed' }
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel ("Netwerkpoort: {0} (in orde)" -f $snelst.Tekst) -Impact 'Geen' -Kosten 'ca. € 30-65' -Verdict 'Alleen bij een netwerk sneller dan 1 Gbit/s' -Volgorde 62 `
+                    -Toelichting ("Verbonden op {0} via {1}.`r`n`r`nEen 2,5 Gbit/s-adapter (via USB ongeveer € 30 tot € 65) helpt alleen als je router of switch én je NAS ook 2,5 Gbit/s of meer kunnen. Internet via je provider gaat er meestal niet sneller van." -f $snelst.Tekst, $snelst.Naam)
+            }
+        } elseif ($eth.Count) {
+            Add-Suggestie -Categorie 'Hardware' -Titel 'Netwerkpoort: niet in gebruik' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 62 `
+                -Toelichting "Deze pc heeft een netwerkpoort ($($eth[0].Naam)), maar er zit geen kabel in. Een netwerkkabel is bijna altijd sneller en stabieler dan wifi, vooral voor grote bestanden en videobellen."
+        }
+    } catch { }
+
+    # --- USB-poorten
+    try {
+        $usbNamen = @($app.Usb | Where-Object { $_ })
+        if (-not $usbNamen.Count) { throw 'geen USB-gegevens' }
+        $usb4 = @($usbNamen | Where-Object { $_ -match 'USB4|Thunderbolt' })
+        $usb3 = @($usbNamen | Where-Object { $_ -match 'eXtensible|xHCI|USB 3' })
+        if ($usb4.Count) {
+            $uTekst = 'USB4/Thunderbolt'; $uImpact = 'Geen'
+        } elseif ($usb3.Count) {
+            $uTekst = 'USB 3'; $uImpact = 'Geen'
+        } elseif (@($usbNamen | Where-Object { $_ -match 'Enhanced|EHCI|Universal Host|OHCI|UHCI' }).Count) {
+            $uTekst = 'alleen USB 2'; $uImpact = $(if ($isLaptop) { 'Klein' } else { 'Middel' })
+        } else {
+            throw 'soort USB niet te herkennen'
+        }
+        $uUitleg = $(if ($uImpact -eq 'Geen') {
+            "Deze pc heeft $uTekst. Dat is snel genoeg voor externe SSD's, back-upschijven en adapters. Gebruik voor een externe schijf wel een blauwe of als SS gemarkeerde poort; een USB 2-poort haalt maar ongeveer 40 MB/s."
+        } elseif ($isLaptop) {
+            "BitFit vindt alleen USB 2-aansluitingen. Een externe schijf of back-up gaat daardoor traag (ongeveer 40 MB/s). In een laptop kun je dat niet uitbreiden."
+        } else {
+            "BitFit vindt alleen USB 2-aansluitingen. Een externe schijf of back-up gaat daardoor traag (ongeveer 40 MB/s). In een desktop kan een USB 3-insteekkaart dat oplossen; die prijs heeft BitFit niet nagekeken."
+        })
+        Add-Suggestie -Categorie 'Hardware' -Titel "USB-poorten: $uTekst" -Impact $uImpact -Kosten $(if ($uImpact -ne 'Geen' -and -not $isLaptop) { 'insteekkaart' } else { '' }) -Verdict $(if ($uImpact -eq 'Geen') { 'Niet nodig' } elseif ($isLaptop) { 'Niet mogelijk' } else { 'Redelijk' }) -Volgorde 63 `
+            -Toelichting ("{0}`r`n`r`nGevonden: {1}" -f $uUitleg, (($usbNamen | Where-Object { $_ -match 'Host|Controller|USB4|Thunderbolt|Router' } | Select-Object -Unique) -join '; '))
+    } catch { }
+
+    # --- Bluetooth
+    try {
+        $btRadio = @($app.Bt | Where-Object { $_ })
+        if ($btRadio.Count) {
+            $lmpNaar = @{ 6 = '4.0'; 7 = '4.1'; 8 = '4.2'; 9 = '5.0'; 10 = '5.1'; 11 = '5.2'; 12 = '5.3'; 13 = '5.4'; 14 = '6.0' }
+            $btVersie = $null
+            foreach ($r in $btRadio) {
+                if ($lmpNaar.ContainsKey([int]$r.Lmp)) { $btVersie = $lmpNaar[[int]$r.Lmp]; break }
+            }
+            $oudBt = ($btVersie -and [double]$btVersie -lt 5.0)
+            Add-Suggestie -Categorie 'Hardware' -Titel ("Bluetooth: {0}" -f $(if ($btVersie) { "versie $btVersie" } else { 'aanwezig (versie niet uit te lezen)' })) `
+                -Impact 'Geen' -Kosten $(if ($oudBt) { 'ca. € 15-30' } else { '' }) -Verdict $(if ($oudBt) { 'Alleen bij haperende koptelefoon of muis' } else { 'Niet nodig' }) -Volgorde 64 `
+                -Toelichting ("Bluetooth-adapter: {0}.`r`n`r`nBluetooth maakt de pc zelf niet sneller. Een nieuwere versie (5.x) geeft wel een stabielere verbinding en vaak beter bereik voor koptelefoons, muizen en toetsenborden. Een USB-dongle met Bluetooth 5.3 kost ongeveer € 15 tot € 30." -f (($btRadio | ForEach-Object Naam | Select-Object -Unique) -join '; '))
+        }
+    } catch { }
+
+    # --- Videokaart
+    try {
+        $gpus = @($app.Gpu | Where-Object { $_ })
+        if ($gpus.Count) {
+            $los = @($gpus | Where-Object { $_ -match 'GeForce|RTX|GTX|Quadro|Radeon RX|Radeon Pro|Arc A|Arc B' })
+            $gTekst = $(if ($los.Count) { "Losse videokaart: $($los -join ', ')." } else { "Alleen ingebouwde graphics: $($gpus -join ', ')." })
+            Add-Suggestie -Categorie 'Hardware' -Titel ("Videokaart: {0}" -f $(if ($los.Count) { $los[0] } else { 'ingebouwd' })) -Impact 'Geen' `
+                -Kosten $(if (-not $los.Count -and -not $isLaptop) { 'prijs wisselt sterk' } else { '' }) -Verdict $(if ($isLaptop) { 'Niet te vervangen' } else { 'Alleen voor games en video' }) -Volgorde 30 `
+                -Toelichting ("{0}`r`n`r`nVoor internet, mail en kantoorwerk maakt een snellere videokaart geen verschil. Hij helpt alleen bij games, 3D en foto- en videobewerking.{1}" -f $gTekst, $(if ($isLaptop) { ' In een laptop is de videokaart niet te vervangen.' } elseif (-not $los.Count) { ' In een desktop kan een losse videokaart; let dan ook op de voeding en de ruimte in de kast.' } else { '' }))
+        }
+    } catch { }
+
+    # --- Conclusie bovenaan de groep
+    $volg = @($advies | Sort-Object @{ Expression = { $rangImpact[$_.Impact] }; Descending = $true }, @{ Expression = { if ($_.Leeg) { 0 } else { 1 } } })
+    $regels = @(); $n = 0
+    foreach ($a in $volg) { $n++; $regels += ('{0}. {1}: snelheidswinst {2}, kosten-baten {3}' -f $n, $a.Naam, $a.Impact.ToLower(), $a.Verdict.ToLower()) }
+    $beste = $volg[0]
+    if ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen') {
+        $zin = 'Voor de snelheid levert meer geheugen het meeste op, maar alleen als het uit te breiden is. Kan dat niet, dan maakt geen enkele upgrade deze pc merkbaar sneller.'
+    } elseif ($rangImpact[$beste.Impact] -ge 2) {
+        $zin = "De beste investering voor de snelheid is: $($beste.Naam.ToLower())."
+    } else {
+        $zin = 'Geen enkele upgrade maakt deze pc merkbaar sneller. Opruimen en minder opstartprogramma''s (de groepen hieronder) leveren meer op dan nieuwe onderdelen.'
+    }
+    if (@($advies | Where-Object { $_.Leeg }).Count) { $zin += ' De accu is defect: vervangen loont, vooral voor betrouwbaarheid (niet uitvallen zonder stekker, firmware-updates), nauwelijks voor snelheid.' }
+    Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
+        -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
+
+    # ---------------------------------------------------------- beveiliging
+    Set-Status 'Beveiliging bekijken...' 94
+    # Windows-beveiliging houdt bij welke virusscanners er zijn en of ze aan staan (productState)
+    $avBekend = $true
+    try { $avs = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } catch { $avs = @(); $avBekend = $false }
+    $avActief = @(); $avOud = @(); $avUit = @()
+    foreach ($av in $avs) {
+        $hex = '{0:X6}' -f [int]$av.productState
+        $aan = $hex.Substring(2, 2) -in '10', '11'
+        $oud = $hex.Substring(4, 2) -ne '00'
+        Write-Log ("Virusscanner: {0} ({1}{2})" -f $av.displayName, $(if ($aan) { 'actief' } else { 'niet actief' }), $(if ($aan -and $oud) { ', definities verouderd' } else { '' }))
+        if ($aan) { $avActief += [string]$av.displayName; if ($oud) { $avOud += [string]$av.displayName } } else { $avUit += [string]$av.displayName }
+    }
+    $app = $vw.Apparaten
+    $fwDerden = @(); $fwUit = @()
+    if ($app) { $fwDerden = @($app.FwDerden | Where-Object { $_ }); $fwUit = @($app.FwUit | Where-Object { $_ }) }
+    $problemen = 0
+    if ($avActief.Count -ge 2) {
+        $problemen++
+        Add-Suggestie -Categorie 'Beveiliging' -Titel "Twee virusscanners tegelijk actief ($($avActief -join ', '))" -Impact 'Middel' `
+            -Toelichting ("Actief: {0}.`r`n`r`nTwee scanners die allebei continu meekijken, vertragen de pc flink en zitten elkaar soms in de weg. Houd er een over: verwijder de andere via Software verwijderen, of zet hem uit in zijn eigen instellingen. Microsoft Defender gaat vanzelf uit als er een andere scanner actief is." -f ($avActief -join ', ')) `
+            -Openen $openInstelling -Data @{ Uri = 'windowsdefender:' } -OpenenTekst 'Windows-beveiliging'
+    } elseif ($avActief.Count -eq 0 -and $avBekend) {
+        $problemen++
+        Add-Suggestie -Categorie 'Beveiliging' -Titel 'Geen actieve virusscanner' -Impact 'Hoog' `
+            -Toelichting ("Windows meldt dat er geen virusscanner actief is{0}. Zet Microsoft Defender aan in Windows-beveiliging > Virus- en bedreigingsbeveiliging, of zet je eigen scanner weer aan." -f $(if ($avUit) { " (wel aanwezig maar uit: $($avUit -join ', '))" } else { '' })) `
+            -Openen $openInstelling -Data @{ Uri = 'windowsdefender:' } -OpenenTekst 'Windows-beveiliging'
+    }
+    if ($avOud.Count) {
+        $problemen++
+        Add-Suggestie -Categorie 'Beveiliging' -Titel "Virusdefinities verouderd ($($avOud -join ', '))" -Impact 'Middel' `
+            -Toelichting 'De virusscanner werkt met verouderde gegevens en herkent nieuwe bedreigingen dan niet. Laat hem bijwerken (Software bijwerken doet dat voor Microsoft Defender via Windows Update) of open de scanner en zoek naar updates.' `
+            -Openen $openInstelling -Data @{ Uri = 'windowsdefender:' } -OpenenTekst 'Windows-beveiliging'
+    }
+    if ($fwUit.Count -and $fwDerden.Count -eq 0) {
+        $problemen++
+        Add-Suggestie -Categorie 'Beveiliging' -Titel "Windows Firewall staat uit ($($fwUit -join ', '))" -Impact 'Klein' -Risico 'Geen' `
+            -Toelichting ("De firewall staat uit voor: {0}. Er is ook geen andere firewall gevonden. Zonder firewall kan iedereen op hetzelfde netwerk (bijvoorbeeld een openbaar wifi-netwerk) proberen je pc te benaderen. BitFit zet hem weer aan. Terug te zetten met de knop Wijzigingen terugdraaien." -f ($fwUit -join ', ')) `
+            -Actie $actFirewallAan -Data @{ Profielen = $fwUit }
+    }
+    if ($problemen -eq 0 -and $avActief.Count) {
+        $fwKort = $(if ($fwDerden.Count) { "firewall: $($fwDerden -join ', ')" } else { 'Windows Firewall aan' })
+        $fwZin = $(if ($fwDerden.Count) { "De firewall is $($fwDerden -join ', ')." } else { 'Windows Firewall staat aan.' })
+        Add-Suggestie -Categorie 'Beveiliging' -Titel "Beveiliging in orde ($($avActief -join ', ') actief, $fwKort)" -Impact 'Geen' `
+            -Toelichting ("Er is precies een virusscanner actief en up-to-date: {0}. {1}`r`n`r`nDit zegt niets over je wachtwoorden of back-ups; dat controleert BitFit niet." -f ($avActief -join ', '), $fwZin)
+    }
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        $defenderActief = if ($mp.PSObject.Properties['AMRunningMode']) { $mp.AMRunningMode -eq 'Normal' } else { [bool]$mp.AntivirusEnabled }
+        if ($defenderActief) {
+            $laatste = $mp.QuickScanEndTime
+            if (-not $laatste -or ((Get-Date) - $laatste).TotalDays -gt 7) {
+                Add-Suggestie -Categorie 'Beveiliging' -Titel 'Snelle virusscan met Microsoft Defender' -Impact 'Klein' -Risico 'Geen' `
+                    -Toelichting 'Malware is een zeldzame, maar mogelijke oorzaak van traagheid. De scan duurt meestal 2 tot 10 minuten.' `
+                    -Actie $actDefenderScan -Admin
+            }
+        }
+    } catch { }
+
+    if ($build -lt 22000) {
+        Add-Suggestie -Categorie 'Onderhoud' -Titel 'Windows 10 krijgt geen gewone updates meer' -Impact 'Klein' `
+            -Toelichting 'De ondersteuning van Windows 10 is op 14 oktober 2025 gestopt. Dat is vooral een veiligheidsrisico. Kijk of de pc naar Windows 11 kan.' `
+            -Openen $openInstelling -Data @{ Uri = 'ms-settings:windowsupdate' } -OpenenTekst 'Windows Update openen'
+    }
+
+    $script:modVersnellen.Info = '{0}   |   {1} GB geheugen, nu {2}% in gebruik   |   {3}   |   laatst opnieuw opgestart {4:N0} dag(en) geleden' -f `
+        $cpu.Name.Trim(), $ramGB, $ramGebruiktPct, $script:sysVrijTekst, [Math]::Floor($uptime.TotalDays)
+    Write-Log ("Analyse klaar: {0} regels" -f $script:modVersnellen.Taken.Count)
+}
+
+# ================================================================== terugdraaien
+function Invoke-Herstel {
+    $bestanden = @($script:herstelMappen | Where-Object { Test-Path -LiteralPath $_ } |
+                   ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'herstel-*.json' -ErrorAction SilentlyContinue } |
+                   Where-Object { $_.Name -notlike '*.hersteld.json' } |
+                   Sort-Object LastWriteTime -Descending)
+    if ($bestanden.Count -eq 0) { Show-Melding 'Er is niets terug te draaien: BitFit heeft nog niets gewijzigd (of alles is al teruggedraaid).'; return }
+
+    $alles = @(foreach ($f in $bestanden) {
+        $items = @((Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ })
+        foreach ($i in $items) { [pscustomobject]@{ Bestand = $f; Item = $i } }
+    })
+    $lijst = ($alles | ForEach-Object { '- ' + $_.Item.Omschrijving }) -join "`r`n"
+    if (-not (Show-Vraag "Deze wijzigingen worden teruggedraaid:`r`n`r`n$lijst`r`n`r`nDoorgaan?")) { return }
+
+    if (($alles | Where-Object { $_.Item.Type -ne 'Opstart' -or $_.Item.Approved -like 'HKLM*' }) -and -not $script:isAdmin) {
+        Show-Melding 'Voor een deel hiervan zijn beheerdersrechten nodig. Start BitFit via de snelkoppeling (als administrator).' 'Warning'
+    }
+
+    $mislukt = @{}; $fouten = @()
+    foreach ($a in $alles) {
+        $h = $a.Item
+        try {
+            switch ($h.Type) {
+                'Opstart'       { Set-OpstartStatus -ApprovedKey $h.Approved -Naam $h.Naam -Aan $true }
+                'Service'       {
+                    & sc.exe config $h.Naam start= $h.Start | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "sc.exe gaf foutcode $LASTEXITCODE" }
+                    if ($h.Start -in 'auto', 'delayed-auto') { Start-Service -Name $h.Naam -ErrorAction SilentlyContinue }
+                }
+                'Energie'       { & powercfg.exe /setactive $h.Guid; if ($LASTEXITCODE -ne 0) { throw "powercfg foutcode $LASTEXITCODE" } }
+                'Transparantie' { Set-ItemProperty -LiteralPath $h.Key -Name EnableTransparency -Value ([int]$h.Waarde) -Type DWord -ErrorAction Stop }
+                'Slaapstand'    { & powercfg.exe /hibernate on; if ($LASTEXITCODE -ne 0) { throw "powercfg foutcode $LASTEXITCODE" } }
+                'StoreOpstart'  { Set-ItemProperty -LiteralPath $h.Sleutel -Name State -Value 2 -Type DWord -ErrorAction Stop }
+                'Firewall'      { foreach ($p in @($h.Profielen)) { Set-NetFirewallProfile -Name $p -Enabled False -ErrorAction Stop } }
+                default         { throw "Onbekend type '$($h.Type)'" }
+            }
+            Write-Log "Teruggedraaid: $($h.Omschrijving)"
+        } catch {
+            $mislukt[$a.Bestand.FullName] = $true
+            $fouten += "- $($h.Omschrijving): $($_.Exception.Message)"
+            Write-Log "Terugdraaien mislukt: $($h.Omschrijving): $($_.Exception.Message)"
+        }
+    }
+    foreach ($f in $bestanden) {
+        if (-not $mislukt.ContainsKey($f.FullName)) {
+            Rename-Item -LiteralPath $f.FullName -NewName ($f.BaseName + '.hersteld.json') -ErrorAction SilentlyContinue
+        }
+    }
+    if ($fouten) {
+        Show-Melding ("Niet alles lukte:`r`n`r`n{0}" -f ($fouten -join "`r`n")) 'Warning'
+    } else {
+        Show-Melding 'Alles is teruggedraaid. Opstartprogramma''s die weer aan staan, starten bij de volgende aanmelding.'
+    }
+}
+
+# Voorwerk: mappen meten en grote bestanden zoeken, in een eigen werkruimte.
+# Dit start meteen bij het openen van BitFit, zodat de analyse daarna snel klaar is.
+$script:rsVW = $null
+$script:vwTaak = $null
+$script:blokVoorwerk = {
+    $downloads = $args[0]; $sid = $args[1]; $isAdmin = $args[2]
+    $grens = (Get-Date).AddDays(-1)
+    $r = @{ DownloadsPad = $downloads }
+    $a = @{ Wlan = ''; WlanNu = ''; Eth = @(); Usb = @(); Bt = @(); Gpu = @(); FwUit = @(); FwDerden = @() }
+    try { $a.Wlan = (& netsh.exe wlan show drivers 2>$null) -join "`n"; $a.WlanNu = (& netsh.exe wlan show interfaces 2>$null) -join "`n" } catch { }
+    try {
+        $a.Eth = @(Get-NetAdapter -Physical -ErrorAction Stop |
+            Where-Object { [string]$_.MediaType -eq '802.3' -and [string]$_.InterfaceDescription -notmatch 'Wi-?Fi|Wireless|802\.11|Bluetooth' } |
+            ForEach-Object { [pscustomobject]@{ Naam = [string]$_.InterfaceDescription; Status = [string]$_.Status; Bps = [double]$_.Speed; Tekst = [string]$_.LinkSpeed } })
+    } catch { }
+    try { $a.Usb = @(Get-PnpDevice -PresentOnly -Class USB -ErrorAction Stop | ForEach-Object { [string]$_.FriendlyName }) } catch { }
+    try {
+        $a.Bt = @(Get-PnpDevice -PresentOnly -Class Bluetooth -ErrorAction Stop |
+            Where-Object { [string]$_.FriendlyName -match 'Bluetooth' -and [string]$_.FriendlyName -notmatch 'Enumerator|LE Generic|Device \(|Transport|Protocol|Microsoft Bluetooth' } |
+            ForEach-Object {
+                $lmp = @(Get-PnpDeviceProperty -InstanceId $_.InstanceId -ErrorAction SilentlyContinue | Where-Object { [string]$_.KeyName -match 'Lmp' -and $_.Data -is [ValueType] } | Select-Object -First 1)
+                [pscustomobject]@{ Naam = [string]$_.FriendlyName; Lmp = $(if ($lmp.Count) { [int]$lmp[0].Data } else { -1 }) }
+            })
+    } catch { }
+    try { $a.Gpu = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { [string]$_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Mirror|Meta' } | ForEach-Object { ([string]$_.Name).Trim() }) } catch { }
+    try { $a.FwUit = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name }) } catch { }
+    try { $a.FwDerden = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction Stop | ForEach-Object { [string]$_.displayName }) } catch { }
+    $r.Apparaten = [pscustomobject]$a
+    $r.TempGebruiker = Get-MapGrootte ([IO.Path]::GetTempPath()) -OuderDan $grens
+    $r.TempWindows = $(if ($isAdmin) { Get-MapGrootte (Join-Path $env:windir 'Temp') -OuderDan $grens } else { [double]0 })
+    $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 0 })
+    $r.PrullenPaden = @($schijven | ForEach-Object { Join-Path $_.Name ('$Recycle.Bin\' + $sid) } | Where-Object { Test-Path -LiteralPath $_ })
+    $r.Prullenbak = [double]0
+    foreach ($p in $r.PrullenPaden) { $r.Prullenbak += Get-MapGrootte $p }
+    $r.WuDownload = $(if ($isAdmin) { Get-MapGrootte (Join-Path $env:windir 'SoftwareDistribution\Download') } else { [double]0 })
+    $r.DoCache = $(if ($isAdmin) { Get-MapGrootte (Join-Path $env:windir 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache') } else { [double]0 })
+    $scanMappen = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'),
+                    [Environment]::GetFolderPath('MyVideos'), $downloads) |
+                  Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+    $alleenInCloud = 0x441000   # Offline, RecallOnOpen, RecallOnDataAccess: staat niet echt op de schijf
+    $gevonden = New-Object System.Collections.Generic.List[object]
+    foreach ($m in $scanMappen) {
+        Get-ChildItem -LiteralPath $m -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Length -ge 1GB -and (([int64]$_.Attributes -band $alleenInCloud) -eq 0)) { $gevonden.Add($_) }
+        }
+    }
+    $r.Groot = @($gevonden | Sort-Object FullName -Unique | Sort-Object Length -Descending | Select-Object -First 15)
+    $r.Downloads = Get-MapGrootte $downloads
+    [pscustomobject]$r
+}
+
+function Start-VersnelVoorwerk {
+    if ($script:vwTaak) { return }
+    if (-not $script:rsVW) { $script:rsVW = New-Werkruimte }
+    $code = "function Update-Scherm { }`n" + (Get-FunctieCode @('Get-MapGrootte')) + "`n" + $script:blokVoorwerk.ToString()
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $script:vwTaak = Start-InWerkruimte $script:rsVW ([scriptblock]::Create($code)) @((Get-DownloadsMap), $sid, $script:isAdmin)
+}
+
+function Get-VersnelVoorwerk {
+    if (-not $script:vwTaak) { Start-VersnelVoorwerk }
+    while (-not $script:vwTaak.Handle.IsCompleted) { Wait-Even 0.2 }
+    $r = Receive-Werkruimte $script:vwTaak
+    $script:vwTaak = $null
+    if ($r.Uit.Count -and $r.Uit[0]) { return $r.Uit[0] }
+    Write-Log "Opslag meten: $($r.Fout)"
+    return [pscustomobject]@{ DownloadsPad = (Get-DownloadsMap); TempGebruiker = 0; TempWindows = 0; PrullenPaden = @(); Prullenbak = 0; WuDownload = 0; DoCache = 0; Groot = @(); Downloads = 0; Apparaten = $null }
+}
+
+function Start-VersnelAnalyse {
+    $M = $script:modVersnellen
+    $wasBezig = $script:bezig
+    $M.Scannen = $true
+    $script:scanModule = $M
+    if (-not $wasBezig) { Set-Bezig $true }
+    Update-ModuleLijst $M
+    Start-VersnelVoorwerk
+    try {
+        Invoke-Analyse
+        $M.Gescand = $true
+        $nUitv = @($M.Taken | Where-Object KanUitvoeren).Count
+        Write-Log ("Windows versnellen: {0} suggesties, {1} uit te voeren" -f $M.Taken.Count, $nUitv)
+    } catch {
+        Write-Log "FOUT bij analyse: $_"
+        $M.Info = "De analyse liep vast: $($_.Exception.Message)"
+    } finally {
+        $M.Scannen = $false
+        $script:scanModule = $null
+        if (-not $wasBezig) { Set-Bezig $false }
+    }
+    Update-ModuleLijst $M
+    if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+    Write-Opstart 'analyse Windows versnellen'
+}
+
+# Na uitvoeren: herstelgegevens bewaren
+$script:modVersnellen.Na = {
+    param($taken)
+    if ($script:HerstelInfo.Count -gt 0) {
+        $herstelBestand = Join-Path $script:werkMap ("herstel-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        ConvertTo-Json -InputObject @($script:HerstelInfo) -Depth 4 | Set-Content -LiteralPath $herstelBestand -Encoding UTF8
+        Write-Log "Herstelgegevens bewaard: $herstelBestand"
+    }
+}
+
+# ================================================================== onderdeel 2: Software bijwerken
+$script:modBijwerken = New-Module 'bijwerken' 'Software bijwerken' 2 `
+    'Programma''s via winget, Store-apps en Windows Update. Wat je aanvinkt, wordt bijgewerkt; standaard staat alles aan.' `
+    @('Wat', 'Huidige versie', 'Nieuw / grootte', 'Soort', 'Status', 'Tijd') `
+    @(430, 110, 120, 80, 80, 56)
+$script:modBijwerken.Snelkoppeling = 'Alles bijwerken'   # pictogram van de oude snelkoppeling
+$script:modBijwerken.PictogramBron = '%SystemRoot%\System32\shell32.dll,238'
+$script:modBijwerken.Groepen = @(
+    @('programmas', 'Programma''s (via winget)'),
+    @('store', 'Microsoft Store, Office en Defender'),
+    @('windows', 'Windows Update'),
+    @('optioneel', 'Optionele updates (alleen als je er een reden voor hebt)'),
+    @('zelf', 'Niet automatisch: zelf doen')
+)
+$script:modBijwerken.Legenda = "Vink aan wat bijgewerkt mag worden. Gewone updates staan al aan.`r`n`r`n" +
+    "Programma's worden een voor een stil bijgewerkt met winget. De Store werkt zijn apps daarna zelf op de achtergrond bij.`r`n" +
+    "Windows-updates worden gedownload en geinstalleerd; daarna kan een herstart nodig zijn.`r`n" +
+    "Grote Windows-versies en firmware (BIOS) installeert BitFit niet: die start je zelf in Windows Update.`r`n" +
+    "Bèta- en preview-updates (Windows Insider, 'Preview' in de naam) slaat BitFit altijd over. winget toont ook geen bètaversies.`r`n`r`n" +
+    "BitFit gebruikt hiervoor alleen wat al op deze pc staat (winget, de Microsoft Store en Windows Update) en installeert zelf geen extra software."
+$script:modBijwerken.Sorteer = { param($taken) $taken }
+$script:taakTekst = ''
+$script:rsWU = $null
+$script:rsWG = $null
+$script:wuCodes = @{ 0 = 'niet gestart'; 1 = 'bezig'; 2 = 'gelukt'; 3 = 'gelukt met fouten'; 4 = 'mislukt'; 5 = 'afgebroken' }
+
+# --- zoeken: draait in een eigen werkruimte, zodat het venster bruikbaar blijft
+$script:blokZoekWinget = {
+    $ErrorActionPreference = 'Stop'
+    $naam = 'Microsoft.WinGet.Client'
+    if (-not (Get-Module -ListAvailable -Name $naam)) {
+        throw "De PowerShell-module $naam staat niet op deze pc. BitFit installeert die niet zelf."
+    }
+    Import-Module $naam
+    foreach ($p in @(Get-WinGetPackage)) {
+        if (-not $p.IsUpdateAvailable -or [string]$p.InstalledVersion -eq 'Unknown') { continue }
+        [pscustomobject]@{
+            Naam  = [string]$p.Name
+            Id    = [string]$p.Id
+            Nu    = [string]$p.InstalledVersion
+            Nieuw = [string](@($p.AvailableVersions)[0])
+            Bron  = [string]$p.Source
+        }
+    }
+}
+
+$script:blokZoekWU = {
+    $ErrorActionPreference = 'Stop'
+    $huidig = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
+    if ($huidig -match '^(\d{2})H([12])$') { $nu = [int]$Matches[1] * 10 + [int]$Matches[2] } else { $nu = 999 }
+    $global:wuSessie = New-Object -ComObject Microsoft.Update.Session
+    $zoeker = $global:wuSessie.CreateUpdateSearcher()
+    # Staat 'Updates voor andere Microsoft-producten' aan (Microsoft Update)? Dan daar zoeken:
+    # dat is Windows Update plus Office, .NET, SQL en andere Microsoft-software.
+    $bron = 'Windows Update'
+    try {
+        $mu = @((New-Object -ComObject Microsoft.Update.ServiceManager).Services | Where-Object { [string]$_.ServiceID -eq '7971f918-a847-4430-9279-4a52d1efe18d' })
+        if ($mu.Count) { $zoeker.ServerSelection = 3; $zoeker.ServiceID = '7971f918-a847-4430-9279-4a52d1efe18d'; $bron = 'Microsoft Update' }
+    } catch { }
+    $zoeker.Online = $true
+    $res = $zoeker.Search('IsInstalled=0 and IsHidden=0')
+    $global:wuUpdates = @{}
+    $overgeslagen = @()
+    foreach ($u in $res.Updates) {
+        $id = [string]$u.Identity.UpdateID
+        # Geen bèta: Insider-builds en preview-updates niet aanbieden
+        if ([string]$u.Title -match '\bPreview\b|Voorbeeld|Insider|\bBeta\b|Bèta|Canary') { $overgeslagen += [string]$u.Title; continue }
+        $global:wuUpdates[$id] = $u
+        $isUpgrade = [bool]($u.Categories | Where-Object { $_.Name -eq 'Upgrades' })
+        $hoger = $false
+        if ($u.Title -match '\b(\d{2})H([12])\b') { $hoger = ([int]$Matches[1] * 10 + [int]$Matches[2]) -gt $nu }
+        $soort = 'normaal'
+        if ($isUpgrade -or $hoger) { $soort = 'groot' }
+        elseif ($u.Type -eq 2 -and ($u.DriverClass -eq 'Firmware' -or $u.Title -match 'Firmware')) { $soort = 'firmware' }
+        elseif ($u.BrowseOnly) { $soort = 'optioneel' }
+        [pscustomobject]@{
+            Id      = $id
+            Titel   = [string]$u.Title
+            Soort   = $soort
+            Driver  = ($u.Type -eq 2)
+            Grootte = [double]$u.MaxDownloadSize
+            Uitleg  = [string]$u.Description
+            Huidig  = [string]$huidig
+        }
+    }
+    # Extra gegevens voor de lijst (zonder Id, dus geen update)
+    $laatst = $null
+    try { $laatst = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastSearchSuccessDate } catch { }
+    $insider = $null
+    try {
+        $sel = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsSelfHost\UI\Selection' -ErrorAction Stop
+        $app = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsSelfHost\Applicability' -ErrorAction SilentlyContinue
+        $kanaal = [string]$(if ($sel.UIBranch) { $sel.UIBranch } elseif ($app.BranchName) { $app.BranchName } else { '' })
+        if ($kanaal -and ([int]$app.EnablePreviewBuilds -ne 0 -or [int]$app.IsBuildFlightingEnabled -eq 1)) { $insider = $kanaal }
+    } catch { }
+    $snelst = $false
+    try { $snelst = ([int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction Stop).IsContinuousInnovationOptedIn -eq 1) } catch { }
+    $def = $null
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        if ($mp.AntivirusEnabled) { $def = [pscustomobject]@{ Versie = [string]$mp.AntivirusSignatureVersion; Datum = $mp.AntivirusSignatureLastUpdated } }
+    } catch { }
+    [pscustomobject]@{ Id = $null; Meta = $true; Bron = $bron; Overgeslagen = $overgeslagen; Laatst = $laatst; Insider = $insider; Snelst = $snelst; Defender = $def; Aantal = [int]$res.Updates.Count }
+}
+
+$script:blokInstalleerWU = {
+    param($id, $fase)
+    $ErrorActionPreference = 'Stop'
+    $u = $global:wuUpdates[$id]
+    if (-not $u) { throw 'Deze update is niet meer bekend; zoek opnieuw naar updates.' }
+    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+    [void]$coll.Add($u)
+    if ($fase -eq 'download') {
+        $dl = $global:wuSessie.CreateUpdateDownloader()
+        $dl.Updates = $coll
+        $r = $dl.Download()
+        [pscustomobject]@{ Code = [int]$r.ResultCode; HResult = [int]$r.HResult; Herstart = $false }
+    } else {
+        $in = $global:wuSessie.CreateUpdateInstaller()
+        $in.Updates = $coll
+        $r = $in.Install()
+        [pscustomobject]@{ Code = [int]$r.ResultCode; HResult = [int]$r.HResult; Herstart = [bool]$r.RebootRequired }
+    }
+}
+
+$script:blokHerstartNodig = {
+    try { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { $false }
+}
+
+function Start-ZoekenUpdates {
+    $M = $script:modBijwerken
+    if ($M.Scannen) { return }
+    if (-not $script:rsWU) { $script:rsWU = New-Werkruimte }
+    if (-not $script:rsWG) { $script:rsWG = New-Werkruimte }
+    $M.Scannen = $true
+    $M.Extra.Start = Get-Date
+    $M.Extra.Groot = $null
+    $M.Taken.Clear()
+    Update-ModuleLijst $M
+    Write-Log 'Software bijwerken: zoeken naar updates gestart.'
+    $M.Extra.ZoekWG = Start-InWerkruimte $script:rsWG $script:blokZoekWinget
+    $M.Extra.ZoekWU = Start-InWerkruimte $script:rsWU $script:blokZoekWU
+    Test-ZoekenUpdates
+}
+
+# Wordt elke seconde aangeroepen; maakt de lijst zodra beide zoekacties klaar zijn
+function Test-ZoekenUpdates {
+    $M = $script:modBijwerken
+    if (-not $M.Scannen) { return }
+    $wgKlaar = $M.Extra.ZoekWG.Handle.IsCompleted
+    $wuKlaar = $M.Extra.ZoekWU.Handle.IsCompleted
+    if (-not ($wgKlaar -and $wuKlaar)) {
+        if ($M.InfoLabel) {
+            $nog = @()
+            if (-not $wgKlaar) { $nog += 'programma''s (winget)' }
+            if (-not $wuKlaar) { $nog += 'Windows Update' }
+            $M.InfoLabel.Text = 'Zoeken naar updates: {0}... ({1}). Je kunt intussen de andere onderdelen gebruiken.' -f ($nog -join ' en '), (Format-Duur ((Get-Date) - $M.Extra.Start))
+            $M.InfoLabel.ForeColor = $script:kPetrol
+        }
+        return
+    }
+    $M.Scannen = $false     # meteen, zodat dit maar een keer gebeurt
+    $wg = Receive-Werkruimte $M.Extra.ZoekWG
+    $wu = Receive-Werkruimte $M.Extra.ZoekWU
+    $M.Taken.Clear()
+
+    # Programma's
+    $programmas = @($wg.Uit | Where-Object { $_ -and $_.Id })
+    if ($wg.Fout) { Write-Log "winget zoeken: $($wg.Fout)" }
+    if ($programmas.Count -eq 0 -and $wg.Fout) {
+        New-Taak -Module $M -Groep 'programmas' -Titel 'Alle programma''s bijwerken (winget upgrade --all)' -Kolommen @('', '', 'winget') `
+            -Toelichting "De lijst met programma's kon niet worden opgehaald ($($wg.Fout)).`r`n`r`nBitFit kan wel alles in een keer laten bijwerken met winget upgrade --all." `
+            -Actie $script:actWinget -Data @{ Alles = $true; Naam = 'alle programma''s'; Nieuw = '' } -Gekozen $true
+    }
+    foreach ($p in $programmas) {
+        New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
+            -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken." `
+            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw } -Gekozen $true
+    }
+
+    # Store
+    New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @('', '', 'Store') `
+        -Toelichting 'Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op.' `
+        -Actie $script:actStore -Gekozen $true
+
+    # Microsoft 365 / Office (Klik-en-klaar-versie werkt zichzelf bij)
+    $c2r = Join-Path $env:CommonProgramFiles 'microsoft shared\ClickToRun\OfficeC2RClient.exe'
+    if (Test-Path -LiteralPath $c2r) {
+        New-Taak -Module $M -Groep 'store' -Titel 'Microsoft 365 / Office laten bijwerken' -Kolommen @('', '', 'Office') `
+            -Toelichting "Vraagt Office om te zoeken naar updates en die te installeren. Office doet dat zelf op de achtergrond; BitFit wacht daar niet op. Staat Word, Excel of Outlook open, dan maakt Office de update af zodra je ze sluit; BitFit sluit ze niet geforceerd.`r`n`r`nOffice volgt het updatekanaal dat al is ingesteld; BitFit zet het niet op een bètakanaal." `
+            -Actie $script:actOffice -Data @{ Pad = $c2r } -Gekozen $true
+    }
+
+    # Windows Update
+    $wuMeta = @($wu.Uit | Where-Object { $_ -and $_.Meta } | Select-Object -First 1)
+    $wuMeta = $(if ($wuMeta.Count) { $wuMeta[0] } else { $null })
+    $wuLijst = @($wu.Uit | Where-Object { $_ -and $_.Id })
+    $defNodig = $false
+    if ($wuMeta) {
+        Write-Log ("Windows Update: gezocht via {0}; {1} gevonden, {2} bèta/preview overgeslagen; Windows zocht zelf laatst {3}; Insider: {4}" -f $wuMeta.Bron, $wuMeta.Aantal, @($wuMeta.Overgeslagen).Count, $wuMeta.Laatst, $(if ($wuMeta.Insider) { $wuMeta.Insider } else { 'nee' }))
+        foreach ($o in @($wuMeta.Overgeslagen)) { Write-Log "  overgeslagen (bèta/preview): $o" }
+        # Defender: definities via Defender zelf, als Windows Update ze niet al aanbiedt
+        $d = $wuMeta.Defender
+        if ($d -and -not @($wuLijst | Where-Object { $_.Titel -match 'Defender' }).Count) {
+            $oud = $(if ($d.Datum) { ((Get-Date) - [datetime]$d.Datum).TotalHours } else { 999 })
+            if ($oud -ge 12) {
+                $defNodig = $true
+                New-Taak -Module $M -Groep 'store' -Titel ('Microsoft Defender-definities bijwerken (nu van {0:dd-MM HH:mm})' -f $d.Datum) -Kolommen @($d.Versie, '', 'Defender') `
+                    -Toelichting ("De virusdefinities zijn {0:N0} uur oud (versie {1}). BitFit laat Defender de nieuwste ophalen, zoals de knop 'Controleren op updates' in Windows-beveiliging." -f $oud, $d.Versie) `
+                    -Actie $script:actDefender -Gekozen $true
+            }
+        }
+        if ($wuMeta.Insider) {
+            New-Taak -Module $M -Groep 'zelf' -Titel "Deze pc doet mee aan Windows Insider (kanaal: $($wuMeta.Insider))" -Kolommen @('', '', 'Bèta') `
+                -Toelichting "Windows Insider geeft bètaversies van Windows. Windows installeert die zelf; BitFit biedt ze bewust niet aan.`r`n`r`nWil je geen bèta meer: Instellingen > Windows Update > Windows Insider-programma > Stoppen met het ontvangen van preview-builds. Terug naar een gewone versie kan soms pas bij de volgende grote Windows-versie, of met een herinstallatie." `
+                -Openen $script:openInstelling -Data @{ Uri = 'ms-settings:windowsinsider' } -OpenenTekst 'Insider-instellingen'
+        }
+        if ($wuMeta.Snelst -and -not $wuMeta.Insider) {
+            New-Taak -Module $M -Groep 'zelf' -Titel "'Krijg de nieuwste updates zodra ze beschikbaar zijn' staat aan" -Kolommen @('', '', 'Windows') `
+                -Toelichting "Met deze instelling krijg je nieuwe functies en niet-beveiligingsupdates eerder dan anderen, vaak voordat ze breed getest zijn. Geen bèta, maar wel vroeg.`r`n`r`nWil je alleen updates die al breed zijn uitgerold: zet de schakelaar in Windows Update uit. BitFit verandert dit niet zelf." `
+                -Openen $script:openInstelling -Data @{ Uri = 'ms-settings:windowsupdate' } -OpenenTekst 'Windows Update openen'
+        }
+    }
+    $huidig = $(if ($wuLijst.Count) { $wuLijst[0].Huidig } else { '' })
+    if ($wu.Fout) {
+        Write-Log "Windows Update zoeken: $($wu.Fout)"
+        New-Taak -Module $M -Groep 'zelf' -Titel 'Windows Update kon niet zoeken' -Kolommen @('', '', 'Windows') `
+            -Toelichting "Fout: $($wu.Fout)`r`n`r`nOpen Windows Update en kijk daar. Zoek daarna eventueel opnieuw met de knop Opnieuw zoeken." `
+            -Openen $script:openInstelling -Data @{ Uri = 'ms-settings:windowsupdate' } -OpenenTekst 'Windows Update openen'
+    }
+    foreach ($u in $wuLijst) {
+        $soortTekst = $(if ($u.Driver) { 'Driver' } else { 'Windows' })
+        $grootte = $(if ($u.Grootte -gt 0) { Format-Grootte $u.Grootte } else { '' })
+        $data = @{ Id = $u.Id; Titel = $u.Titel; Soort = $u.Soort; Uri = 'ms-settings:windowsupdate' }
+        switch ($u.Soort) {
+            'normaal' {
+                $toel = $(if ($u.Driver) { 'Aanbevolen stuurprogramma van Windows Update.' } else { 'Update van Windows Update.' })
+                $toel += " Wordt gedownload en geinstalleerd; daarna kan een herstart nodig zijn."
+                if ($u.Uitleg) { $toel += "`r`n`r`n$($u.Uitleg)" }
+                New-Taak -Module $M -Groep 'windows' -Titel $u.Titel -Kolommen @('', $grootte, $soortTekst) -Toelichting $toel `
+                    -Actie $script:actWU -Data $data -Gekozen $true
+            }
+            'optioneel' {
+                $toel = 'Optionele update. Windows installeert deze niet vanzelf. Alleen installeren als je er een reden voor hebt, bijvoorbeeld een probleem met een apparaat.'
+                if ($u.Uitleg) { $toel += "`r`n`r`n$($u.Uitleg)" }
+                New-Taak -Module $M -Groep 'optioneel' -Titel $u.Titel -Kolommen @('', $grootte, $soortTekst) -Toelichting $toel `
+                    -Actie $script:actWU -Data $data -Gekozen $false
+            }
+            'firmware' {
+                New-Taak -Module $M -Groep 'zelf' -Titel $u.Titel -Kolommen @('', $grootte, 'Firmware') `
+                    -Toelichting 'Firmware- of BIOS-update. BitFit installeert die niet: een firmware-update heeft een werkende, geladen accu nodig. Installeer hem zelf in Windows Update, met de lader aangesloten.' `
+                    -Openen $script:openInstelling -Data $data -OpenenTekst 'Windows Update openen'
+            }
+            'groot' {
+                $script:modBijwerken.Extra.Groot = $u.Titel
+                New-Taak -Module $M -Groep 'zelf' -Titel $u.Titel -Kolommen @($huidig, $grootte, 'Nieuwe versie') `
+                    -Toelichting 'Grote Windows-update (nieuwe versie van Windows). BitFit start die niet automatisch. Start hem zelf in Windows Update, op een moment dat je de pc een tijd niet nodig hebt.' `
+                    -Openen $script:openInstelling -Data $data -OpenenTekst 'Windows Update openen'
+            }
+        }
+    }
+
+    $M.Gescand = $true
+    $nGekozen = @(Get-GekozenTaken $M).Count
+    $duur = Format-Duur ((Get-Date) - $M.Extra.Start)
+    $overTekst = $(if ($wuMeta -and @($wuMeta.Overgeslagen).Count) { " $(@($wuMeta.Overgeslagen).Count) bèta/preview overgeslagen." } else { '' })
+    $M.Info = $(if ($programmas.Count -eq 0 -and -not $defNodig -and @($wuLijst | Where-Object { $_.Soort -eq 'normaal' }).Count -eq 0) {
+        "Alles is bijgewerkt (gezocht om {0:HH:mm} via winget en {3}, duurde {1}).{4} {2}" -f (Get-Date), $duur, $script:taakTekst, $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }), $overTekst
+    } else {
+        "{0} programma('s), {1} Windows-update(s){5} gevonden (gezocht om {2:HH:mm}, duurde {3}).{6} {4}" -f $programmas.Count, @($wuLijst | Where-Object { $_.Soort -in 'normaal', 'optioneel' }).Count, (Get-Date), $duur, $script:taakTekst, $(if ($defNodig) { ' en verouderde Defender-definities' } else { '' }), $overTekst
+    })
+    Write-Log "Software bijwerken: $($M.Info)"
+    Write-Opstart 'zoeken naar updates'
+    Update-ModuleLijst $M
+    if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+}
+
+# --- acties
+function Get-WingetPad {
+    $c = Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    $p = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+    if (Test-Path -LiteralPath $p) { return $p }
+    return $null
+}
+
+function Get-SchoneRegel([string]$Regel) {
+    $r = ("$Regel" -split "`r")[-1].TrimEnd()
+    if ($r.Trim() -eq '' -or $r.Trim() -match '^[-\\|/]+$' -or $r -match '[█▒]') { return $null }
+    return $r.Trim()
+}
+
+$script:actWinget = {
+    param($d)
+    $wg = Get-WingetPad
+    if (-not $wg) { throw 'winget is niet gevonden op deze pc.' }
+    if ($d.Alles) {
+        $arg = 'upgrade --all --silent --accept-source-agreements --accept-package-agreements --disable-interactivity'
+    } else {
+        $arg = "upgrade --id `"$($d.Id)`" --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"
+        if ($d.Bron) { $arg += " --source $($d.Bron)" }
+    }
+    $uitBestand = Join-Path $env:TEMP ('bitfit-winget-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
+    Set-Status 'winget starten...'
+    $p = Start-Process -FilePath $wg -ArgumentList $arg -WindowStyle Hidden -PassThru -RedirectStandardOutput $uitBestand
+    [void]$p.Handle
+    $volgende = Get-Date
+    while (-not $p.HasExited) {
+        Wait-Even 0.3
+        if ((Get-Date) -ge $volgende -and (Test-Path -LiteralPath $uitBestand)) {
+            $volgende = (Get-Date).AddSeconds(1)
+            try {
+                $laatste = @(Get-Content -LiteralPath $uitBestand -Tail 5 -Encoding UTF8 -ErrorAction Stop | ForEach-Object { Get-SchoneRegel $_ } | Where-Object { $_ })
+                if ($laatste.Count) { Set-Status $laatste[-1] }
+            } catch { }
+        }
+    }
+    $code = $p.ExitCode
+    if (Test-Path -LiteralPath $uitBestand) {
+        foreach ($r in Get-Content -LiteralPath $uitBestand -Encoding UTF8 -ErrorAction SilentlyContinue) {
+            $s = Get-SchoneRegel $r
+            if ($s) { Write-Log "    $s" }
+        }
+        Remove-Item -LiteralPath $uitBestand -Force -ErrorAction SilentlyContinue
+    }
+    if ($code -eq 0) {
+        if ($d.Alles) { return 'winget is klaar.' }
+        return "Bijgewerkt naar $($d.Nieuw)."
+    }
+    if ($code -eq -1978335189) { return 'Geen update meer nodig.' }
+    throw ('winget gaf foutcode 0x{0:X8}' -f $code)
+}
+
+$script:actStore = {
+    param($d)
+    Invoke-OpAchtergrond -MaxMinuten 10 -Blok {
+        Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' -ClassName 'MDM_EnterpriseModernAppManagement_AppManagement01' -ErrorAction Stop |
+            Invoke-CimMethod -MethodName UpdateScanMethod -ErrorAction Stop | Out-Null
+    } | Out-Null
+    'Gestart; de Store werkt apps op de achtergrond bij.'
+}
+
+$script:actOffice = {
+    param($d)
+    Start-Process -FilePath $d.Pad -ArgumentList '/update user displaylevel=false forceappshutdown=false' -WindowStyle Hidden -ErrorAction Stop
+    'Gestart; Office werkt zichzelf op de achtergrond bij.'
+}
+
+$script:actDefender = {
+    param($d)
+    Invoke-OpAchtergrond -MaxMinuten 5 -Blok { Update-MpSignature -ErrorAction Stop } | Out-Null
+    $v = $null
+    try { $v = (Get-MpComputerStatus -ErrorAction Stop).AntivirusSignatureVersion } catch { }
+    $(if ($v) { "Bijgewerkt naar versie $v." } else { 'Bijgewerkt.' })
+}
+
+$script:actWU = {
+    param($d)
+    Set-Status 'Downloaden...'
+    $r = Invoke-InWerkruimte $script:rsWU $script:blokInstalleerWU @($d.Id, 'download')
+    if ($r.Fout -and -not $r.Uit.Count) { throw "Downloaden mislukt: $($r.Fout)" }
+    $uit = $r.Uit[0]
+    if ($uit.Code -ne 2 -and $uit.Code -ne 3) { throw ('Downloaden {0} (0x{1:X8})' -f $script:wuCodes[[int]$uit.Code], $uit.HResult) }
+    Set-Status 'Installeren...'
+    $r = Invoke-InWerkruimte $script:rsWU $script:blokInstalleerWU @($d.Id, 'install')
+    if ($r.Fout -and -not $r.Uit.Count) { throw "Installeren mislukt: $($r.Fout)" }
+    $uit = $r.Uit[0]
+    if ($uit.Herstart) { $script:herstartNodig = $true; $script:herstartReden.Add('Windows Update') }
+    if ($uit.Code -ne 2 -and $uit.Code -ne 3) { throw ('Installeren {0} (0x{1:X8})' -f $script:wuCodes[[int]$uit.Code], $uit.HResult) }
+    $tekst = 'Geinstalleerd'
+    if ($uit.Code -eq 3) { $tekst += ' (met fouten)' }
+    if ($uit.Herstart) { $tekst += '; herstart nodig' }
+    "$tekst."
+}
+
+$script:modBijwerken.Na = {
+    param($taken)
+    if ($script:rsWU) {
+        Set-Status 'Controleren of een herstart nodig is...'
+        $r = Invoke-InWerkruimte $script:rsWU $script:blokHerstartNodig
+        if ($r.Uit.Count -and $r.Uit[0]) {
+            if (-not $script:herstartNodig) { $script:herstartReden.Add('Windows Update') }
+            $script:herstartNodig = $true
+        }
+    }
+    if ($script:stil -and $script:modBijwerken.Extra.Groot) {
+        Write-Log "Grote update beschikbaar: $($script:modBijwerken.Extra.Groot). Windows Update wordt geopend."
+        Start-Process explorer.exe 'ms-settings:windowsupdate'
+    }
+}
+
+# --- geplande taak: elke zondag om 12:00 BitFit in stille modus
+function Update-WekelijkseTaak {
+    $taakNaam = 'BitFit - software bijwerken (wekelijks)'
+    $bitfit = Join-Path $script:map 'BitFit.ps1'
+    $argumenten = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$bitfit`" -Bijwerken -Stil"
+    try {
+        $taak = Get-ScheduledTask -TaskName $taakNaam -ErrorAction SilentlyContinue
+        if (-not $taak) {
+            $actie   = New-ScheduledTaskAction -Execute $script:psExe -Argument $argumenten
+            $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '12:00'
+            $wie     = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+            $regels  = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12)
+            Register-ScheduledTask -TaskName $taakNaam -Action $actie -Trigger $trigger -Principal $wie -Settings $regels -ErrorAction Stop | Out-Null
+            Write-Log "Geplande taak '$taakNaam' aangemaakt: elke zondag om 12:00."
+        } else {
+            $a = @($taak.Actions)[0]
+            if ($a.Arguments -ne $argumenten -or $a.Execute -ne $script:psExe) {
+                $a.Execute = $script:psExe
+                $a.Arguments = $argumenten
+                Set-ScheduledTask -TaskName $taak.TaskName -TaskPath $taak.TaskPath -Action $a -ErrorAction Stop | Out-Null
+                Write-Log 'Geplande taak wijst nu naar BitFit (stille modus).'
+            }
+        }
+        # Pas als de nieuwe taak er is, de oude taken opruimen
+        foreach ($oud in @('Alles bijwerken (wekelijks)', 'Alles bijwerken (maandelijks)', 'Alles bijwerken (dagelijks)')) {
+            if (Get-ScheduledTask -TaskName $oud -ErrorAction SilentlyContinue) {
+                Unregister-ScheduledTask -TaskName $oud -Confirm:$false
+                Write-Log "Oude taak '$oud' verwijderd."
+            }
+        }
+        # Zelf uitgezet (vinkje in BitFit of Taakplanner)? Dan niet weer aanzetten.
+        if ([string](Get-ScheduledTask -TaskName $taakNaam -ErrorAction Stop).State -eq 'Disabled') { return 'Wekelijks bijwerken staat uit.' }
+        $info = Get-ScheduledTaskInfo -TaskName $taakNaam -ErrorAction Stop
+        if ($info.NextRunTime -and $info.NextRunTime.Year -gt 2000) {
+            return ('Wekelijks vanzelf: zondag 12:00, volgende keer {0:dddd d MMMM}.' -f $info.NextRunTime)
+        }
+        return 'Wekelijks vanzelf: zondag 12:00.'
+    } catch {
+        Write-Log "Geplande taak: $($_.Exception.Message)"
+        return "Wekelijkse taak instellen lukte niet ($($_.Exception.Message))."
+    }
+}
+
+# ================================================================== alles op een rij
+$script:modules = @($script:modVerwijderen, $script:modBijwerken, $script:modVersnellen)
+$script:maakHerstelpunt = $true
+$script:actieTitel = ''
+$script:totaalGekozen = 0
+$script:gekozenTekst = ''
+
+# Logboeken en rapporten van 30 dagen en ouder weg. Herstelbestanden (herstel-*.json) blijven:
+# die zijn nodig om wijzigingen terug te draaien.
+function Remove-OudeLogboeken {
+    try {
+        $grens = (Get-Date).Date.AddDays(-29)
+        $oud = @(Get-ChildItem -LiteralPath $script:werkMap -Filter 'logboek-*.txt' -ErrorAction SilentlyContinue)
+        $rapMap = Join-Path $script:werkMap 'rapporten'
+        if (Test-Path -LiteralPath $rapMap) { $oud += @(Get-ChildItem -LiteralPath $rapMap -Filter '*.html' -ErrorAction SilentlyContinue) }
+        $oud = @($oud | Where-Object { $_.LastWriteTime -lt $grens -and $_.FullName -ne $script:logBestand })
+        if ($oud.Count) {
+            $oud | Remove-Item -Force -ErrorAction SilentlyContinue
+            Write-Log "$($oud.Count) logboek(en) en rapport(en) van 30 dagen en ouder verwijderd."
+        }
+    } catch { }
+}
+
+# Rapport als webpagina: wat er gedaan is, wat het opleverde en de hardware.
+# Staat in Documenten\BitFit\rapporten en opent in de browser (ook te printen of als PDF te bewaren).
+function New-Rapport {
+    param([object[]]$Taken, [object[]]$Modules, [TimeSpan]$Duur, [double]$Winst, [string]$Herstelpunt)
+    $enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
+    $map = Join-Path $script:werkMap 'rapporten'
+    New-Item -ItemType Directory -Path $map -Force | Out-Null
+    $pad = Join-Path $map ('rapport-{0:yyyyMMdd-HHmmss}{1}.html' -f (Get-Date), $(if ($script:stil) { '-wekelijks' } else { '' }))
+    $hw = @($script:hwInfo)
+    if (-not $hw -or -not $hw[0]) { $hw = @(Get-HardwareInfo) }
+
+    $logo = ''
+    $logoPad = Join-Path $script:map 'BitFit-logo-zonder-punten.png'
+    if (Test-Path -LiteralPath $logoPad) {
+        $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($logoPad))
+        $logo = "<span class=""logo""><img src=""data:image/png;base64,$b64"" alt=""BitFit""><i style=""left:33.88%""></i><i style=""left:80.04%""></i></span>"
+    } else { $logo = '<b class="woord">BitFit</b>' }
+
+    $ok = @($Taken | Where-Object { $_.Status -eq 'Gedaan' }).Count
+    $fout = @($Taken | Where-Object { $_.Status -eq 'Mislukt' }).Count
+    $niet = @($Taken | Where-Object { $_.Status -notin 'Gedaan', 'Mislukt' }).Count
+    $kaart = { param($getal, $wat) "<div class=""kaart""><b>$getal</b><span>$wat</span></div>" }
+    $kaarten = (& $kaart $Taken.Count 'acties') + (& $kaart $ok 'gelukt') + (& $kaart $fout 'mislukt') + (& $kaart (Format-Duur $Duur) 'doorlooptijd')
+    if ($Winst -ge 50MB) { $kaarten += (& $kaart (Format-Grootte $Winst) "vrijgemaakt op $env:SystemDrive") }
+
+    $secties = ''
+    foreach ($mod in $Modules) {
+        $eigen = @($Taken | Where-Object { $_.Module -eq $mod })
+        if ($eigen.Count -eq 0) { continue }
+        $rijen = foreach ($t in $eigen) {
+            $klasse = $(switch ($t.Status) { 'Gedaan' { 'ok' } 'Mislukt' { 'fout' } default { 'niet' } })
+            $status = $(if ($t.Status) { $t.Status } else { 'Niet uitgevoerd' })
+            "<tr><td>$(& $enc $t.Titel)</td><td class=""$klasse"">$(& $enc $status)</td><td>$(& $enc $t.Resultaat)</td><td class=""duur"">$(Format-Duur $t.Duur)</td></tr>"
+        }
+        $secties += "<h2>$($mod.Nr). $(& $enc $mod.Naam)</h2><table><colgroup><col style=""width:38%""><col style=""width:11%""><col style=""width:42%""><col style=""width:9%""></colgroup><thead><tr><th>Actie</th><th>Status</th><th>Resultaat</th><th>Duur</th></tr></thead><tbody>$($rijen -join '')</tbody></table>"
+    }
+
+    $herstart = $(if ($script:herstartNodig) { 'Ja (' + ((@($script:herstartReden) | Select-Object -Unique) -join ', ') + ')' } else { 'Nee' })
+    $extra = "<li><b>Herstelpunt:</b> $(& $enc $Herstelpunt)</li><li><b>Herstart nodig:</b> $(& $enc $herstart)</li>"
+    if ($niet -gt 0) { $extra += "<li><b>Niet uitgevoerd:</b> $niet (gestopt op verzoek)</li>" }
+    if ($script:HerstelInfo.Count -gt 0) { $extra += '<li><b>Terugdraaien:</b> wijzigingen van Windows versnellen zijn terug te draaien met de knop Wijzigingen terugdraaien in BitFit.</li>' }
+
+    $html = @"
+<!DOCTYPE html>
+<html lang="nl"><head><meta charset="utf-8"><title>BitFit-rapport $env:COMPUTERNAME $('{0:dd-MM-yyyy HH:mm}' -f (Get-Date))</title>
+<style>
+body{margin:0;font-family:"Segoe UI",Arial,sans-serif;color:#14213D;background:#fff;font-size:15px}
+.kop{display:flex;align-items:center;justify-content:space-between;padding:18px 40px;border-bottom:1px solid #DCE4EC}
+.logo{position:relative;display:inline-block;height:44px}.logo img{height:44px;display:block}
+.logo i{position:absolute;top:21.64%;width:7.8px;height:7.8px;margin:-3.9px 0 0 -3.9px;border-radius:50%;background:#FF7F27}
+.woord{font-size:30px;color:#1E439B}.vitall{color:#38839E;font-size:14px}
+.band{background:#1E439B;color:#fff;padding:26px 40px;border-bottom:4px solid #FF7F27}
+.band h1{margin:0;font-size:26px;font-weight:600}.band p{margin:6px 0 0;color:#E8F6FD}
+.wrap{max-width:1040px;margin:0 auto;padding:10px 40px 30px}
+.kaarten{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin:22px 0 8px}
+.kaart{border:1px solid #DCE4EC;padding:14px 16px;box-shadow:6px 6px 0 #84CFC5}.kaart b{display:block;font-size:26px;color:#1E439B}.kaart span{color:#3F4B5E}
+h2{color:#1E439B;font-size:19px;margin:30px 0 8px}
+table{width:100%;border-collapse:collapse;table-layout:fixed}td{overflow-wrap:anywhere}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #DCE4EC;vertical-align:top}
+th{background:#E8F6FD;font-weight:600}.ok{color:#228B22;font-weight:600}.fout{color:#B22222;font-weight:600}.niet{color:#808080}.duur{white-space:nowrap}
+ul{padding-left:20px}li{margin:4px 0}.pc{background:#EDF8F6;padding:12px 16px}
+footer{color:#3F4B5E;font-size:13px;padding:18px 40px;border-top:1px solid #DCE4EC}
+@media print{.kaart{box-shadow:none}.band{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body>
+<div class="kop">$logo<span class="vitall">VitAll IT</span></div>
+<div class="band"><h1>Rapport van $((Get-Date).ToString('dddd d MMMM yyyy, HH:mm', [Globalization.CultureInfo]'nl-NL'))</h1><p>$(& $enc $env:COMPUTERNAME)$(if ($script:stil) { ' &middot; wekelijkse update (automatisch)' })</p></div>
+<div class="wrap">
+<div class="kaarten">$kaarten</div>
+<h2>Deze pc</h2><div class="pc">$(($hw | Where-Object { $_ } | ForEach-Object { & $enc $_ }) -join '<br>')</div>
+$secties
+<h2>Verder</h2><ul>$extra</ul>
+</div>
+<footer>Gemaakt met BitFit $script:versie van VitAll IT. BitFit gebruikt alleen wat al op deze pc staat (Windows, PowerShell, winget, de Microsoft Store en Windows Update) en installeert zelf geen extra software. Logboek: $(& $enc $script:logBestand)</footer>
+</body></html>
+"@
+    [IO.File]::WriteAllText($pad, $html, (New-Object System.Text.UTF8Encoding $true))
+    Write-Log "Rapport: $pad"
+    return $pad
+}
+
+function New-Herstelpunt {
+    try {
+        $r = Invoke-OpAchtergrond -MaxMinuten 10 -Stopbaar -Blok {
+            param($omschr)
+            try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop } catch { }
+            $w = $null
+            Checkpoint-Computer -Description $omschr -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
+            if ($w) { 'Geen nieuw herstelpunt: Windows maakt er maximaal een per 24 uur, en er is er al een.' } else { 'Herstelpunt gemaakt.' }
+        } -Argumenten @("Voor BitFit $script:stempel")
+        return @{ Ok = $true; Tekst = ($r | Out-String).Trim() }
+    } catch {
+        return @{ Ok = $false; Tekst = $_.Exception.Message }
+    }
+}
+
+# Klik op een startknop. Is BitFit nog aan het bekijken, dan start het zodra dat klaar is.
+function Request-Uitvoeren([object[]]$Modules) {
+    if ($script:uitvoeren -or $script:wachtendeStart) { return }
+    if ($script:bezig) {
+        $script:wachtendeStart = $Modules
+        $wie = $(if ($script:scanModule) { $script:scanModule.Naam } else { 'BitFit' })
+        Write-Log "Starten gevraagd; wacht tot $wie klaar is met bekijken."
+        Update-Tellers
+        return
+    }
+    Start-Uitvoeren $Modules
+}
+
+function Start-Uitvoeren([object[]]$Modules) {
+    if ($script:bezig) { return }
+    # Leest een onderdeel nog in op de achtergrond? Dan eerst wachten (of zonder dat onderdeel verder)
+    $lezend = @($Modules | Where-Object { $_.Scannen })
+    if ($lezend.Count) {
+        $namen = ($lezend | ForEach-Object { $_.Naam }) -join ' en '
+        if ($script:stil -or (Show-Vraag "$namen is nog aan het inlezen.`r`n`r`nWachten tot dat klaar is en meenemen wat je daar aanvinkt of wat standaard aan staat?`r`n(Nee = zonder $namen verder)")) {
+            $script:uitvoeren = $true
+            Set-Bezig $true
+            $script:runStart = Get-Date; $script:actieStart = Get-Date; $script:runTotaal = 0; $script:runKlaar = 0
+            $script:actieTitel = "Wachten tot $namen klaar is met inlezen"
+            try {
+                while (@($lezend | Where-Object { $_.Scannen }).Count) {
+                    Wait-Even 0.5
+                    Test-ZoekenUpdates
+                    if (Get-Command Test-SoftwareScan -ErrorAction SilentlyContinue) { Test-SoftwareScan }
+                }
+            } finally { $script:uitvoeren = $false; Set-Bezig $false }
+        } else {
+            $Modules = @($Modules | Where-Object { -not $_.Scannen })
+        }
+    }
+
+    $taken = @(foreach ($mod in $Modules) { Get-GekozenTaken $mod })
+    if ($taken.Count -eq 0) {
+        Show-Melding 'Er is niets aangevinkt om uit te voeren.'
+        return
+    }
+
+    # Alleen bijwerken is veilig en terug te zetten: dan geen bevestiging. Verwijderen en
+    # versnellen veranderen de pc wel; daarvoor eerst het overzicht laten zien.
+    $alleenBijwerken = (@($taken | Where-Object { $_.Module -ne $script:modBijwerken }).Count -eq 0)
+    if (-not $script:stil -and -not $alleenBijwerken) {
+        $regels = @()
+        foreach ($mod in $Modules) {
+            $eigen = @($taken | Where-Object { $_.Module -eq $mod })
+            if ($eigen.Count -eq 0) { continue }
+            $regels += ''
+            $regels += "$($mod.Nr). $($mod.Naam) ($($eigen.Count))"
+            foreach ($t in ($eigen | Select-Object -First 12)) {
+                $r = "     - $($t.Titel)"
+                if ($t.Data -and $t.Data.LetOp) { $r += "   << LET OP: $($t.Data.LetOp)" }
+                $regels += $r
+            }
+            if ($eigen.Count -gt 12) { $regels += "     ... en nog $($eigen.Count - 12)" }
+        }
+        $vraag = "Dit wordt na elkaar uitgevoerd:`r`n" + ($regels -join "`r`n")
+        if ($script:maakHerstelpunt) { $vraag += "`r`n`r`nEerst wordt een herstelpunt gemaakt." }
+        if (@($taken | Where-Object { $_.Module -eq $script:modVerwijderen }).Count -and -not $script:stilVerwijderen) {
+            $vraag += "`r`n`r`nBij Software verwijderen opent per programma het eigen verwijderprogramma: blijf dus even in de buurt."
+        }
+        $vraag += "`r`n`r`nStarten?"
+        if (-not (Show-Vraag $vraag)) { return }
+    }
+
+    $script:uitvoeren = $true
+    $script:stopGevraagd = $false
+    $script:runStart = Get-Date
+    $script:runTotaal = $taken.Count
+    $script:runKlaar = 0; $script:runOk = 0; $script:runFout = 0
+    $script:HerstelInfo.Clear()
+    $script:herstartNodig = $false
+    $script:herstartReden.Clear()
+    foreach ($t in $taken) { $t.Status = 'Wacht'; $t.Resultaat = ''; $t.Duur = $null; Update-TaakItem $t }
+    Set-Bezig $true
+    if ($script:knopStart) { $script:knopStart.Visible = $false; $script:knopStop.Visible = $true; $script:knopStop.Enabled = $true; $script:knopStop.Text = 'Stoppen na deze actie' }
+    $vrijStart = Get-VrijeRuimte
+    $samen = ''
+    $hpTekst = 'niet gemaakt (uitgezet)'
+    $rapport = $null
+    Write-Log ("=== Uitvoeren: {0} actie(s) ===" -f $taken.Count)
+    try {
+        if ($script:maakHerstelpunt) {
+            $script:huidigeTaak = $null
+            $script:actieTitel = 'Herstelpunt maken'
+            $script:actieStart = Get-Date
+            Set-Status 'Windows maakt een herstelpunt. Meestal duurt dat minder dan een minuut; na 10 minuten gaat BitFit verder zonder.'
+            Write-Log 'Herstelpunt maken gestart.'
+            $hp = New-Herstelpunt
+            Write-Log "Herstelpunt: $($hp.Tekst)"
+            $hpTekst = $(if ($hp.Ok) { $hp.Tekst } else { "mislukt: $($hp.Tekst)" })
+            if ($script:stopGevraagd) {
+                foreach ($t in $taken) { $t.Status = ''; Update-TaakItem $t }
+                $samen = 'Gestopt voor de start; er is niets gewijzigd.'
+                return
+            }
+            if (-not $hp.Ok -and -not $script:stil) {
+                if (-not (Show-Vraag ("Het herstelpunt kon niet worden gemaakt:`r`n{0}`r`n`r`nToch doorgaan zonder herstelpunt?" -f $hp.Tekst) 'Warning')) {
+                    foreach ($t in $taken) { $t.Status = ''; Update-TaakItem $t }
+                    $samen = 'Afgebroken voor de start; er is niets gewijzigd.'
+                    return
+                }
+            }
+        }
+
+        foreach ($t in $taken) {
+            if ($script:stopGevraagd) { break }
+            Show-Module $t.Module
+            $script:huidigeTaak = $t
+            $script:actieTitel = "$($t.Module.Naam)  ›  $($t.Titel)"
+            $script:actieStart = Get-Date
+            $script:faseTekst = ''
+            $t.Status = 'Bezig...'
+            Update-TaakItem $t
+            if ($t.Item -and $t.Item.ListView) { $t.Item.EnsureVisible() }
+            Write-Log "--- [$($t.Module.Naam)] $($t.Titel)"
+            Update-Tellers
+            Update-Scherm
+            try {
+                $res = (& $t.Actie $t.Data | Out-String).Trim()
+                $t.Status = 'Gedaan'
+                $script:runOk++
+            } catch {
+                $res = $_.Exception.Message
+                $t.Status = 'Mislukt'
+                $script:runFout++
+            }
+            $t.Resultaat = $res
+            $t.Duur = (Get-Date) - $script:actieStart
+            Write-Log ('{0}: {1} ({2})' -f $t.Status, $res, (Format-Duur $t.Duur))
+            Set-Gekozen $t $false
+            $script:runKlaar++
+            Update-TaakItem $t
+            if ($t.Item -and $t.Item.Selected) { Show-Details $t.Module $t }
+            Update-Tellers
+        }
+        foreach ($t in $taken) { if ($t.Status -eq 'Wacht') { $t.Status = ''; Update-TaakItem $t } }
+
+        # Afronden per onderdeel
+        $script:huidigeTaak = $null
+        foreach ($mod in $Modules) {
+            $eigen = @($taken | Where-Object { $_.Module -eq $mod -and $_.Status -in 'Gedaan', 'Mislukt' })
+            if ($eigen.Count -eq 0 -or -not $mod.Na) { continue }
+            $script:actieTitel = "$($mod.Naam): afronden"
+            $script:actieStart = Get-Date
+            try { & $mod.Na $eigen } catch { Write-Log "Afronden $($mod.Naam): $($_.Exception.Message)" }
+        }
+
+        $duur = (Get-Date) - $script:runStart
+        $samen = '{0} van {1} acties uitgevoerd in {2}: {3} gelukt, {4} mislukt.' -f $script:runKlaar, $taken.Count, (Format-Duur $duur), $script:runOk, $script:runFout
+        if ($script:runKlaar -lt $taken.Count) { $samen += ' Gestopt op jouw verzoek.' }
+        $winst = (Get-VrijeRuimte) - $vrijStart
+        if ($winst -ge 50MB) { $samen += ' Vrijgemaakt op {0}: {1}.' -f $env:SystemDrive, (Format-Grootte $winst) }
+        try { $rapport = New-Rapport -Taken $taken -Modules $Modules -Duur $duur -Winst $winst -Herstelpunt $hpTekst } catch { Write-Log "Rapport maken mislukt: $($_.Exception.Message)" }
+    } finally {
+        if ($samen) { $script:vorigeRun = "Vorige keer: $samen"; Write-Log $samen }
+        $script:uitvoeren = $false
+        $script:huidigeTaak = $null
+        $script:stopGevraagd = $false
+        if ($script:knopStart) { $script:knopStart.Visible = $true; $script:knopStop.Visible = $false }
+        Set-Bezig $false
+    }
+    if (-not $samen -or $samen -like 'Afgebroken*' -or $samen -like 'Gestopt voor de start*') { return }
+
+    $redenen = (@($script:herstartReden) | Select-Object -Unique) -join ', '
+    if ($script:stil) {
+        $melding = "Programma's en Windows: $($script:runOk) gelukt, $($script:runFout) mislukt."
+        if ($script:herstartNodig) { $melding += ' Herstart nodig.' }
+        if ($script:modBijwerken.Extra.Groot) { $melding += ' Er staat een grote Windows-update klaar.' }
+        if ($rapport) { $melding += ' Rapport: Documenten\BitFit\rapporten.' }
+        Show-Toast 'BitFit: software is bijgewerkt' $melding
+        return
+    }
+    $bericht = $samen
+    if ($script:runFout -gt 0) { $bericht += "`r`n`r`nKlik op een regel met 'Mislukt' om te zien waarom." }
+    if ($script:HerstelInfo.Count -gt 0) { $bericht += "`r`n`r`nWijzigingen van Windows versnellen kun je terugdraaien met de knop 'Wijzigingen terugdraaien'." }
+    if (@($taken | Where-Object { $_.Status -eq 'Gedaan' -and $_.Data -and $_.Data.Categorie -in 'Opstarten', 'Services' }).Count) {
+        $bericht += "`r`n`r`nOpstartprogramma's en services merk je pas na opnieuw opstarten."
+    }
+    if ($rapport) {
+        if (Show-Vraag "$bericht`r`n`r`nRapport bekijken? Het opent in je browser; daar kun je het ook printen of als PDF bewaren." 'Information') { Start-Process $rapport }
+    } else {
+        Show-Melding $bericht
+    }
+    if ($script:herstartNodig) {
+        if (Show-Vraag "Een herstart is nodig of aangeraden ($redenen).`r`n`r`nNu opnieuw opstarten (over 60 seconden)? Sla eerst je werk op.") {
+            Write-Log 'Herstart gestart.'
+            & shutdown.exe /r /t 60 /c 'Herstart door BitFit. Afbreken: typ shutdown /a'
+            Show-Melding 'De pc start over 60 seconden opnieuw op. Toch niet? Typ in een Terminal: shutdown /a'
+        }
+    }
+}
+
+# Stille modus voor de geplande taak: alles bijwerken zonder venster en zonder vragen
+function Invoke-StilBijwerken {
+    Write-Log "=== BitFit stille modus: software bijwerken (geplande taak) op $env:COMPUTERNAME ==="
+    Remove-OudeLogboeken
+    $script:taakTekst = Update-WekelijkseTaak
+    Start-ZoekenUpdates
+    while ($script:modBijwerken.Scannen) { Start-Sleep -Milliseconds 500; Test-ZoekenUpdates }
+    if (@(Get-GekozenTaken $script:modBijwerken).Count -eq 0) {
+        Write-Log 'Niets bij te werken.'
+        return
+    }
+    Start-Uitvoeren @($script:modBijwerken)
+}
+# ================================================================== BitFit zelf bijwerken
+# Kijkt op GitHub (vitall-it/BitFit) of er een nieuwere versie is. Een nieuwe versie wordt alleen
+# geplaatst als (1) het controlegetal klopt, (2) de handtekening klopt met de sleutel in deze versie,
+# (3) het versienummer in het bestand gelijk is aan dat in versie.json en (4) de code zonder fouten
+# te lezen is. De vorige versie blijft bewaard als BitFit-vorige.ps1.
+
+$script:blokUpdate = {
+    $basis = [string]$args[0]; $huidig = [string]$args[1]; $sleutelXml = [string]$args[2]; $map = [string]$args[3]
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add('Cache-Control', 'no-cache')
+    $wc.Encoding = [System.Text.Encoding]::UTF8
+    $q = $(if ($basis -like 'http*') { "?t=$([DateTime]::UtcNow.Ticks)" } else { '' })
+    try { $info = $wc.DownloadString("${basis}versie.json$q") | ConvertFrom-Json }
+    catch { return [pscustomobject]@{ Status = 'fout'; Melding = "GitHub niet bereikbaar: $($_.Exception.Message)" } }
+    $nieuw = [string]$info.versie
+    try { $isNieuwer = ([version]$nieuw -gt [version]$huidig) } catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Onbekend versienummer: $nieuw" } }
+    if (-not $isNieuwer) { return [pscustomobject]@{ Status = 'actueel'; Versie = $nieuw } }
+
+    try { $bytes = $wc.DownloadData("${basis}BitFit.ps1$q") }
+    catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Downloaden mislukt: $($_.Exception.Message)" } }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    if ($hash -ne ([string]$info.sha256).ToLower()) { return [pscustomobject]@{ Status = 'fout'; Melding = "Controlegetal klopt niet (GitHub is misschien nog aan het bijwerken)." } }
+
+    try { $rsa = New-Object System.Security.Cryptography.RSACng } catch { $rsa = [System.Security.Cryptography.RSA]::Create() }
+    $rsa.FromXmlString($sleutelXml)
+    $tekst = [System.Text.Encoding]::UTF8.GetBytes("BitFit|$nieuw|$hash")
+    $ok = $false
+    try { $ok = $rsa.VerifyData($tekst, [Convert]::FromBase64String([string]$info.handtekening), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1) } catch { }
+    if (-not $ok) { return [pscustomobject]@{ Status = 'geweigerd'; Melding = "Handtekening van versie $nieuw klopt niet; niet geplaatst." } }
+
+    $code = [System.Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+    if ($code -notmatch ("\`$script:versie = '" + [regex]::Escape($nieuw) + "'")) { return [pscustomobject]@{ Status = 'geweigerd'; Melding = "Versienummer in het bestand is niet $nieuw; niet geplaatst." } }
+    $tok = $null; $fouten = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$tok, [ref]$fouten)
+    if (@($fouten).Count) { return [pscustomobject]@{ Status = 'geweigerd'; Melding = "Versie $nieuw bevat fouten; niet geplaatst." } }
+
+    $pad = Join-Path $map 'BitFit-nieuw.ps1'
+    [IO.File]::WriteAllBytes($pad, $bytes)
+    return [pscustomobject]@{ Status = 'klaar'; Versie = $nieuw; Pad = $pad; Datum = [string]$info.datum }
+}
+
+function Test-UpdateMogelijk {
+    return ($script:updateSleutel -and $script:updateSleutel -notlike '__*' -and $PSCommandPath -and -not $script:geenUpdate)
+}
+
+# De gedownloade versie op zijn plaats zetten; de huidige blijft als BitFit-vorige.ps1
+function Install-BitFitUpdate($Res) {
+    $hier = Join-Path $script:map 'BitFit.ps1'
+    Copy-Item -LiteralPath $hier -Destination (Join-Path $script:map 'BitFit-vorige.ps1') -Force
+    Move-Item -LiteralPath $Res.Pad -Destination $hier -Force
+    Write-Log "BitFit $($Res.Versie) geplaatst (was $script:versie). Vorige versie bewaard als BitFit-vorige.ps1."
+}
+
+function Start-UpdateZoeken {
+    if (-not (Test-UpdateMogelijk)) { return }
+    if ($script:updateTaak) { return }
+    $script:rsUpdate = New-Werkruimte
+    $script:updateTaak = Start-InWerkruimte $script:rsUpdate $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
+}
+
+# Wordt elke seconde aangeroepen; $Handmatig = melding ook als er niets nieuws is
+function Test-UpdateZoeken {
+    if (-not $script:updateTaak -or -not $script:updateTaak.Handle.IsCompleted) { return }
+    $r = Receive-Werkruimte $script:updateTaak
+    $script:updateTaak = $null
+    try { $script:rsUpdate.Dispose() } catch { }
+    $res = @($r.Uit | Where-Object { $_ -and $_.Status } | Select-Object -First 1)
+    $handmatig = $script:updateHandmatig
+    $script:updateHandmatig = $false
+    if (-not $res.Count) {
+        Write-Log "Nieuwe versie zoeken mislukt: $($r.Fout)"
+        if ($handmatig) { Show-Melding "Zoeken naar een nieuwe versie lukte niet: $($r.Fout)" 'Warning' }
+        return
+    }
+    $res = $res[0]
+    switch ($res.Status) {
+        'actueel' { if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versie)." } }
+        'klaar' {
+            try {
+                Install-BitFitUpdate $res
+                $script:updateLink.Text = "Nieuwe versie $($res.Versie) staat klaar: herstarten"
+                if (-not $script:updateLink.Visible) { $script:updateLink.Visible = $true; $script:zijOnder.Height += 24 }
+            } catch {
+                Write-Log "Nieuwe versie plaatsen mislukt: $($_.Exception.Message)"
+                if ($handmatig) { Show-Melding "De nieuwe versie kon niet worden geplaatst: $($_.Exception.Message)" 'Warning' }
+            }
+        }
+        default {
+            Write-Log "Nieuwe versie: $($res.Melding)"
+            if ($handmatig) { Show-Melding $res.Melding 'Warning' }
+        }
+    }
+}
+
+function Start-BitFitOpnieuw {
+    if ($script:bezig -or $script:uitvoeren) { Show-Melding 'BitFit is nog bezig. Herstart als het klaar is.'; return }
+    Start-Process -FilePath $script:psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $script:map 'BitFit.ps1')`""
+    [Environment]::Exit(0)
+}
+
+# Stille modus: eerst zelf bijwerken, dan met de nieuwe versie verder
+function Invoke-StilZelfUpdate {
+    if (-not (Test-UpdateMogelijk)) { return }
+    try {
+        $rs = New-Werkruimte
+        $r = Invoke-InWerkruimte $rs $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
+        $rs.Dispose()
+        $res = @($r.Uit | Where-Object { $_ -and $_.Status } | Select-Object -First 1)
+        if (-not $res.Count) { Write-Log "Nieuwe versie zoeken mislukt: $($r.Fout)"; return }
+        if ($res[0].Status -eq 'klaar') {
+            Install-BitFitUpdate $res[0]
+            Start-Process -FilePath $script:psExe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $script:map 'BitFit.ps1')`" -Bijwerken -Stil -GeenUpdate"
+            exit
+        } elseif ($res[0].Status -ne 'actueel') { Write-Log "Nieuwe versie: $($res[0].Melding)" }
+    } catch { Write-Log "Nieuwe versie zoeken: $($_.Exception.Message)" }
+}
+
+# ================================================================== stille modus: geen venster
+if ($script:stil) {
+    Invoke-StilZelfUpdate
+    try { Invoke-StilBijwerken } catch { Write-Log "FOUT in stille modus: $_" }
+    exit
+}
+
+# ================================================================== venster
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$form = New-Object System.Windows.Forms.Form
+$script:form = $form
+$form.Text = "BitFit $script:versie"
+$form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
+$form.AutoScaleMode = 'Dpi'
+$form.Font = $script:fNormaal
+$form.BackColor = $script:kWit
+$form.ClientSize = New-Object System.Drawing.Size(1240, 760)
+$form.MinimumSize = New-Object System.Drawing.Size(1060, 640)
+$form.StartPosition = 'CenterScreen'
+$icoPad = Join-Path $script:map 'BitFit.ico'
+if (Test-Path -LiteralPath $icoPad) { try { $form.Icon = New-Object System.Drawing.Icon($icoPad) } catch { } }
+
+$g0 = $form.CreateGraphics()
+$script:schaal = [double]($g0.DpiX / 96.0)
+$g0.Dispose()
+function S([double]$Waarde) { return [int][Math]::Round($Waarde * $script:schaal) }
+
+$script:oranjeKwast = New-Object System.Drawing.SolidBrush($script:kOranje)
+$script:animatie = $true
+$script:klok = [System.Diagnostics.Stopwatch]::StartNew()
+
+function New-Knop([string]$Tekst, [scriptblock]$Klik, [switch]$Primair) {
+    $k = New-Object System.Windows.Forms.Button
+    $k.Text = $Tekst
+    $k.AutoSize = $true
+    $k.AutoSizeMode = 'GrowAndShrink'
+    $k.FlatStyle = 'Flat'
+    $k.Padding = New-Object System.Windows.Forms.Padding(10, 4, 10, 4)
+    $k.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $k.Cursor = [System.Windows.Forms.Cursors]::Hand
+    if ($Primair) {
+        $k.BackColor = $script:kDonkerblauw
+        $k.ForeColor = $script:kWit
+        $k.Font = $script:fKnop
+        $k.FlatAppearance.BorderSize = 0
+        $k.FlatAppearance.MouseOverBackColor = $script:kPetrol
+    } else {
+        $k.BackColor = $script:kWit
+        $k.ForeColor = $script:kDonkerblauw
+        $k.FlatAppearance.BorderColor = $script:kDonkerblauw
+        $k.FlatAppearance.BorderSize = 1
+        $k.FlatAppearance.MouseOverBackColor = $script:kTintBlauw
+    }
+    if ($Klik) { $k.add_Click($Klik) }
+    # Platte knoppen zien er uitgeschakeld bijna hetzelfde uit; daarom zelf grijs maken
+    $k.add_EnabledChanged({
+        param($afz, $e)
+        $primair = ($afz.FlatAppearance.BorderSize -eq 0)
+        if ($afz.Enabled) {
+            $afz.BackColor = $(if ($primair) { $script:kDonkerblauw } else { $script:kWit })
+            $afz.FlatAppearance.BorderColor = $script:kDonkerblauw
+        } else {
+            $afz.BackColor = $(if ($primair) { $script:kUit } else { $script:kWit })
+            $afz.FlatAppearance.BorderColor = $script:kUit
+        }
+    })
+    return $k
+}
+
+# ------------------------------------------------------------------ kopbalk: logo, hardware, grafieken
+$kop = New-Object System.Windows.Forms.Panel
+$kop.Dock = 'Top'
+$kop.Height = 96
+$kop.BackColor = $script:kWit
+$script:kop = $kop
+
+$kopLijn = New-Object System.Windows.Forms.Panel
+$kopLijn.Dock = 'Bottom'
+$kopLijn.Height = 1
+$kopLijn.BackColor = $script:kLijn
+$kop.Controls.Add($kopLijn)
+
+# Logo met springende stippen (om beurten, zoals het Alias-logo)
+$script:logoBeeld = $null
+$logoPad = Join-Path $script:map 'BitFit-logo-zonder-punten.png'
+if (Test-Path -LiteralPath $logoPad) { try { $script:logoBeeld = [System.Drawing.Image]::FromFile($logoPad) } catch { } }
+$script:sprongKf = @(@(0.0, 0.0), @(0.74, 0.0), @(0.79, -0.32), @(0.84, 0.0), @(0.88, -0.12), @(0.92, 0.0), @(1.0, 0.0))
+function Get-Sprong([double]$f) {
+    for ($i = 0; $i -lt 6; $i++) {
+        $a = $script:sprongKf[$i]; $b = $script:sprongKf[$i + 1]
+        if ($f -ge $a[0] -and $f -le $b[0]) {
+            if ($b[0] -eq $a[0]) { return $a[1] }
+            $t = ($f - $a[0]) / ($b[0] - $a[0])
+            $e = $(if ($t -lt 0.5) { 4 * $t * $t * $t } else { 1 - [Math]::Pow(-2 * $t + 2, 3) / 2 })
+            return $a[1] + ($b[1] - $a[1]) * $e
+        }
+    }
+    return 0.0
+}
+
+$script:logoPaneel = New-GladPaneel
+$script:logoPaneel.Location = New-Object System.Drawing.Point(22, 8)
+$script:logoPaneel.Size = New-Object System.Drawing.Size(170, 80)
+$script:logoPaneel.BackColor = $script:kWit
+$script:logoPaneel.add_Paint({
+    param($afz, $e)
+    try {
+        $g = $e.Graphics
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $beeld = $script:logoBeeld
+        if (-not $beeld) {
+            [System.Windows.Forms.TextRenderer]::DrawText($g, 'BitFit', (New-Object System.Drawing.Font('Segoe UI', 24, [System.Drawing.FontStyle]::Bold)), (New-Object System.Drawing.Point(0, 20)), $script:kDonkerblauw)
+            return
+        }
+        $h = [single]($afz.ClientSize.Height * 0.56)
+        $w = [single]($h * $beeld.Width / $beeld.Height)
+        if ($w -gt $afz.ClientSize.Width) { $w = [single]$afz.ClientSize.Width; $h = [single]($w * $beeld.Height / $beeld.Width) }
+        $x = [single]0
+        $y = [single](($afz.ClientSize.Height - $h) / 2 + $h * 0.14)
+        $g.DrawImage($beeld, $x, $y, $w, $h)
+        $em = [double]$h * 1000.0 / 980.0
+        $tijd = $script:klok.Elapsed.TotalSeconds
+        $fx = @(0.3388, 0.8004)
+        for ($i = 0; $i -lt 2; $i++) {
+            $dy = 0.0
+            if ($script:animatie) {
+                $fase = ((($tijd - 0.5 * $i) % 4.8) + 4.8) % 4.8 / 4.8
+                $dy = Get-Sprong $fase
+            }
+            $r = [single](0.0879 * $h)
+            $cx = [single]($x + $fx[$i] * $w)
+            $cy = [single]($y + 0.2164 * $h + $dy * $em)
+            $g.FillEllipse($script:oranjeKwast, [single]($cx - $r), [single]($cy - $r), [single](2 * $r), [single](2 * $r))
+        }
+    } catch { }
+})
+$kop.Controls.Add($script:logoPaneel)
+
+# Hardware
+$script:hwLabels = @()
+for ($i = 0; $i -lt 3; $i++) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.AutoSize = $false
+    $l.AutoEllipsis = $true
+    $l.Font = $(if ($i -eq 0) { $script:fTegel } else { $script:fNormaal })
+    $l.ForeColor = $(if ($i -eq 0) { $script:kDonkerblauw } else { $script:kZacht })
+    $l.Location = New-Object System.Drawing.Point(214, (22 + $i * 22))
+    $l.Size = New-Object System.Drawing.Size(420, 20)
+    $l.Text = $(if ($i -eq 0) { 'Hardware bekijken...' } else { '' })
+    $kop.Controls.Add($l)
+    $script:hwLabels += $l
+}
+
+# Prestatiegrafieken (zoals Taakbeheer)
+$script:grafieken = @()
+foreach ($def in @(@('CPU', '#1E439B'), @('Geheugen', '#38839E'), @('Schijf', '#2E9E8C'), @('Netwerk', '#FF7F27'))) {
+    $p = New-GladPaneel
+    $p.Size = New-Object System.Drawing.Size(136, 80)
+    $p.BackColor = $script:kWit
+    $p.Tag = @{ Titel = $def[0]; Kleur = (Get-Kleur $def[1]); Waarden = (New-Object System.Collections.Generic.List[double]); Max = 100.0; Tekst = '' }
+    $p.add_Paint({
+        param($afz, $e)
+        try {
+            $d = $afz.Tag
+            $g = $e.Graphics
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $w = $afz.ClientSize.Width; $h = $afz.ClientSize.Height
+            $boven = [int]($h * 0.25)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $d.Titel, $script:fVet, (New-Object System.Drawing.Point(0, 0)), $script:kTekst)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $d.Tekst, $script:fKlein, (New-Object System.Drawing.Rectangle(0, 1, ($w - 1), $boven)), $script:kZacht,
+                ([System.Windows.Forms.TextFormatFlags]::Right -bor [System.Windows.Forms.TextFormatFlags]::Top -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis))
+            $gh = $h - $boven - 1
+            $rand = New-Object System.Drawing.Pen($d.Kleur, 1)
+            $raster = New-Object System.Drawing.Pen($script:kTintBlauw, 1)
+            for ($r = 1; $r -lt 4; $r++) { $yy = $boven + [int]($gh * $r / 4); $g.DrawLine($raster, 1, $yy, $w - 2, $yy) }
+            $n = $d.Waarden.Count
+            if ($n -ge 2) {
+                $max = [double]$d.Max
+                if ($max -le 0) { $max = 1 }
+                $punten = New-Object System.Collections.Generic.List[System.Drawing.PointF]
+                $stap = ($w - 2) / 59.0
+                $begin = 60 - $n
+                for ($i = 0; $i -lt $n; $i++) {
+                    $v = [Math]::Min(1.0, [Math]::Max(0.0, $d.Waarden[$i] / $max))
+                    $punten.Add((New-Object System.Drawing.PointF([single](1 + ($begin + $i) * $stap), [single]($boven + $gh - $v * ($gh - 2)))))
+                }
+                $vlak = New-Object System.Collections.Generic.List[System.Drawing.PointF]
+                $vlak.AddRange($punten)
+                $vlak.Add((New-Object System.Drawing.PointF($punten[$punten.Count - 1].X, [single]($boven + $gh))))
+                $vlak.Add((New-Object System.Drawing.PointF($punten[0].X, [single]($boven + $gh))))
+                $kwast = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(45, $d.Kleur))
+                $g.FillPolygon($kwast, $vlak.ToArray())
+                $lijn = New-Object System.Drawing.Pen($d.Kleur, [single](1.5 * $script:schaal))
+                $g.DrawLines($lijn, $punten.ToArray())
+                $kwast.Dispose(); $lijn.Dispose()
+            }
+            $g.DrawRectangle($rand, 0, $boven, $w - 1, $gh)
+            $rand.Dispose(); $raster.Dispose()
+        } catch { }
+    })
+    $kop.Controls.Add($p)
+    $script:grafieken += $p
+}
+
+# Grafieken tonen of verbergen. Bij het opstarten zijn ze verborgen; verborgen meet BitFit niets.
+$script:grafLink = New-Object System.Windows.Forms.LinkLabel
+$script:grafLink.AutoSize = $true
+$script:grafLink.Font = $script:fKlein
+$script:grafLink.LinkColor = $script:kPetrol
+$script:grafLink.ActiveLinkColor = $script:kOranje
+$script:grafLink.LinkBehavior = 'HoverUnderline'
+$kop.Controls.Add($script:grafLink)
+function Set-Grafieken([bool]$Aan) {
+    $script:instellingen.Grafieken = $Aan
+    foreach ($p in $script:grafieken) { $p.Visible = $Aan }
+    $script:grafLink.Text = $(if ($Aan) { 'Prestatiegrafieken verbergen' } else { 'Prestatiegrafieken tonen' })
+    $script:netVorig = Get-NetwerkBytes; $script:netTijd = Get-Date
+    Set-KopIndeling
+}
+$script:grafLink.add_LinkClicked({ Set-Grafieken (-not $script:instellingen.Grafieken) })
+
+function Set-KopIndeling {
+    $w = $script:kop.ClientSize.Width
+    $h = $script:kop.ClientSize.Height
+    $tb = S 136; $th = S 72; $tus = S 12; $rechts = S 22
+    $x = $w - $rechts - 4 * $tb - 3 * $tus
+    for ($i = 0; $i -lt 4; $i++) {
+        $script:grafieken[$i].SetBounds(($x + $i * ($tb + $tus)), [int](($h - $th) / 2), $tb, $th)
+    }
+    $links = $script:logoPaneel.Right + (S 22)
+    $eind = $(if ($script:instellingen.Grafieken) { $x - (S 20) } else { $w - $rechts })
+    $breed = [Math]::Max((S 120), $eind - $links)
+    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 10) + $i * (S 21)), $breed, (S 20)) }
+    $script:grafLink.Location = New-Object System.Drawing.Point(($links - 2), (S 74))
+}
+$kop.add_Resize({ Set-KopIndeling })
+
+# ------------------------------------------------------------------ hardware en prestaties meten
+$script:pcSchijf = $null
+$script:pcCpu = $null
+$script:infoKlaar = $false
+
+function Get-SchijfActief {
+    if (-not $script:infoKlaar) { return $null }
+    if ($script:pcSchijf) {
+        try { return [Math]::Max(0.0, [Math]::Min(100.0, 100.0 - $script:pcSchijf.NextValue())) } catch { $script:pcSchijf = $null }
+    }
+    try {
+        $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction Stop
+        return [Math]::Max(0.0, [Math]::Min(100.0, 100.0 - [double]$d.PercentIdleTime))
+    } catch { return 0.0 }
+}
+
+function Get-NetwerkBytes {
+    $som = [double]0
+    foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.OperationalStatus -ne 'Up') { continue }
+        if ([string]$n.NetworkInterfaceType -in 'Loopback', 'Tunnel') { continue }
+        try { $s = $n.GetIPStatistics(); $som += [double]$s.BytesReceived + [double]$s.BytesSent } catch { }
+    }
+    return $som
+}
+
+function Get-CpuProcent {
+    if (-not $script:infoKlaar) { return $null }
+    if ($script:pcCpu) {
+        try { return [Math]::Max(0.0, [Math]::Min(100.0, [double]$script:pcCpu.NextValue())) } catch { $script:pcCpu = $null }
+    }
+    try {
+        $c = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+        return [double]$c.PercentProcessorTime
+    } catch { return 0.0 }
+}
+
+$script:computerInfo = $null
+try { $script:computerInfo = New-Object Microsoft.VisualBasic.Devices.ComputerInfo } catch { }
+function Get-Geheugen {
+    # [procent in gebruik, GB in gebruik, GB totaal]
+    try {
+        $tot = [double]$script:computerInfo.TotalPhysicalMemory
+        $vrij = [double]$script:computerInfo.AvailablePhysicalMemory
+        if ($tot -le 0) { throw 'geen' }
+    } catch {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $tot = [double]$os.TotalVisibleMemorySize * 1KB
+        $vrij = [double]$os.FreePhysicalMemory * 1KB
+    }
+    return @((($tot - $vrij) / $tot * 100), (($tot - $vrij) / 1GB), ($tot / 1GB))
+}
+
+$script:netVorig = Get-NetwerkBytes
+$script:netTijd = Get-Date
+
+$script:rsInfo = $null
+$script:infoTaak = $null
+$script:blokInfo = {
+    $hw = Get-HardwareInfo
+    $taak = Update-WekelijkseTaak
+    $taakAan = $null
+    try { $taakAan = ([string](Get-ScheduledTask -TaskName 'BitFit - software bijwerken (wekelijks)' -ErrorAction Stop).State -ne 'Disabled') } catch { }
+    $pcCpu = $null; $pcSchijf = $null
+    try { $pcCpu = New-Object System.Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$pcCpu.NextValue() } catch { $pcCpu = $null }
+    try { $pcSchijf = New-Object System.Diagnostics.PerformanceCounter('PhysicalDisk', '% Idle Time', '_Total'); [void]$pcSchijf.NextValue() } catch { $pcSchijf = $null }
+    [pscustomobject]@{ Hw = $hw; Taak = $taak; TaakAan = $taakAan; PcCpu = $pcCpu; PcSchijf = $pcSchijf }
+}
+function Start-Info {
+    $script:rsInfo = New-Werkruimte
+    $code = "`$script:map = `$args[0]; `$script:psExe = `$args[1]; `$script:logBestand = `$args[2]`n" +
+        (Get-FunctieCode @('Get-HardwareInfo', 'Format-Grootte', 'Update-WekelijkseTaak', 'Write-Log')) + "`n" + $script:blokInfo.ToString()
+    $script:infoTaak = Start-InWerkruimte $script:rsInfo ([scriptblock]::Create($code)) @($script:map, $script:psExe, $script:logBestand)
+}
+
+function Test-Info {
+    if (-not $script:infoTaak -or -not $script:infoTaak.Handle.IsCompleted) { return }
+    $r = Receive-Werkruimte $script:infoTaak
+    $script:infoTaak = $null
+    $info = $(if ($r.Uit.Count) { $r.Uit[0] } else { $null })
+    if ($info) {
+        for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].Text = [string]$info.Hw[$i] }
+        $script:taakTekst = [string]$info.Taak
+        if ($null -ne $info.TaakAan) {
+            $script:weekVinkLaden = $true
+            $script:weekVink.Checked = [bool]$info.TaakAan
+            $script:weekVink.Enabled = $true
+            $script:weekVinkLaden = $false
+        } else {
+            $script:tipsZij.SetToolTip($script:weekVink, "De geplande taak kon niet worden gelezen of aangemaakt: $($script:taakTekst)")
+        }
+        $script:hwInfo = @($info.Hw)
+        $script:pcCpu = $info.PcCpu
+        $script:pcSchijf = $info.PcSchijf
+        Write-Log "Hardware: $($info.Hw -join ' | ')"
+        $bw = $script:modBijwerken
+        if ($bw.Gescand -and $bw.Info -notlike '*Wekelijks*') { $bw.Info = "$($bw.Info) $($script:taakTekst)"; if (-not $bw.Scannen) { $bw.InfoLabel.Text = $bw.Info } }
+    } else {
+        $script:hwLabels[0].Text = 'Hardware kon niet worden gelezen.'
+        Write-Log "Hardware lezen: $($r.Fout)"
+    }
+    $script:infoKlaar = $true
+    try { $script:rsInfo.Dispose() } catch { }
+    Write-Opstart 'hardware-info'
+}
+
+function Add-Meting($Paneel, [double]$Waarde, [string]$Tekst) {
+    $d = $Paneel.Tag
+    $d.Waarden.Add($Waarde)
+    while ($d.Waarden.Count -gt 60) { $d.Waarden.RemoveAt(0) }
+    $d.Tekst = $Tekst
+    $Paneel.Invalidate()
+}
+
+function Update-Prestaties {
+    if (-not $script:instellingen.Grafieken) { return }
+    $cpu = Get-CpuProcent
+    if ($null -ne $cpu) { Add-Meting $script:grafieken[0] $cpu ('{0:N0}%' -f $cpu) }
+    $mem = Get-Geheugen
+    Add-Meting $script:grafieken[1] $mem[0] ('{0:N1}/{1:N1} GB' -f $mem[1], $mem[2])
+    $sch = Get-SchijfActief
+    if ($null -ne $sch) { Add-Meting $script:grafieken[2] $sch ('{0:N0}%' -f $sch) }
+    $nu = Get-Date
+    $bytes = Get-NetwerkBytes
+    $sec = [Math]::Max(0.2, ($nu - $script:netTijd).TotalSeconds)
+    $mbit = [Math]::Max(0.0, ($bytes - $script:netVorig) * 8 / 1e6 / $sec)
+    $script:netVorig = $bytes; $script:netTijd = $nu
+    $netDat = $script:grafieken[3].Tag
+    $hoogste = 1.0
+    foreach ($v in $netDat.Waarden) { if ($v -gt $hoogste) { $hoogste = $v } }
+    if ($mbit -gt $hoogste) { $hoogste = $mbit }
+    $netDat.Max = $hoogste * 1.15
+    Add-Meting $script:grafieken[3] $mbit $(if ($mbit -ge 10) { '{0:N0} Mbit/s' -f $mbit } else { '{0:N1} Mbit/s' -f $mbit })
+}
+
+# ------------------------------------------------------------------ linkerbalk met de drie onderdelen
+$zij = New-Object System.Windows.Forms.Panel
+$zij.Dock = 'Left'
+$zij.Width = 236
+$zij.BackColor = $script:kDonkerblauw
+
+$zijOnder = New-Object System.Windows.Forms.Panel
+$zijOnder.Dock = 'Bottom'
+$zijOnder.Height = 192
+$zijOnder.BackColor = $script:kDonkerblauw
+$zijOnder.Padding = New-Object System.Windows.Forms.Padding(20, 8, 12, 10)
+
+function New-ZijLink([string]$Tekst, [scriptblock]$Klik) {
+    $l = New-Object System.Windows.Forms.LinkLabel
+    $l.Text = $Tekst
+    $l.Dock = 'Top'
+    $l.Height = 22
+    $l.LinkColor = $script:kWit
+    $l.ActiveLinkColor = $script:kOranje
+    $l.VisitedLinkColor = $script:kWit
+    $l.LinkBehavior = 'HoverUnderline'
+    $l.add_LinkClicked($Klik)
+    return $l
+}
+# Versie met een klein VitAll IT-logo ernaast. Het logo is gemaakt voor een lichte
+# achtergrond en mag niet anders gekleurd worden; daarom een klein wit vlakje.
+$versieRij = New-Object System.Windows.Forms.Panel
+$versieRij.Dock = 'Bottom'
+$versieRij.Height = 28
+$versieLabel = New-Object System.Windows.Forms.Label
+$versieLabel.Text = "BitFit $script:versie  ·  $script:versieDatum"
+$versieLabel.Dock = 'Fill'
+$versieLabel.TextAlign = 'MiddleLeft'
+$versieLabel.ForeColor = $script:kMint
+$versieLabel.Font = $script:fKlein
+$vitallPad = Join-Path $script:map 'vitall-it-logo.png'
+if (Test-Path -LiteralPath $vitallPad) {
+    $vitallVlak = New-Object System.Windows.Forms.Panel
+    $vitallVlak.Dock = 'Right'
+    $vitallVlak.Width = 62
+    $vitallVlak.BackColor = $script:kWit
+    $vitallVlak.Padding = New-Object System.Windows.Forms.Padding(4, 3, 4, 3)
+    $vitallLogo = New-Object System.Windows.Forms.PictureBox
+    $vitallLogo.Dock = 'Fill'
+    $vitallLogo.SizeMode = 'Zoom'
+    $vitallLogo.BackColor = $script:kWit
+    try { $vitallLogo.Image = [System.Drawing.Image]::FromFile($vitallPad) } catch { }
+    $vitallVlak.Controls.Add($vitallLogo)
+    $versieRij.Controls.Add($vitallVlak)
+} else {
+    $versieLabel.Text = "BitFit $script:versie  ·  VitAll IT"
+}
+$versieRij.Controls.Add($versieLabel)
+$versieLabel.BringToFront()
+$zijOnder.Controls.Add($versieRij)
+
+$alleenBestaand = New-Object System.Windows.Forms.Label
+$alleenBestaand.Text = 'BitFit gebruikt alleen wat al op deze pc staat en installeert zelf geen extra software, alleen nieuwe versies van BitFit.'
+$alleenBestaand.Dock = 'Top'
+$alleenBestaand.Height = 64
+$alleenBestaand.ForeColor = $script:kMint
+$alleenBestaand.Font = $script:fKlein
+$script:tipsZij = New-Object System.Windows.Forms.ToolTip
+$script:tipsZij.AutoPopDelay = 20000
+$script:tipsZij.SetToolTip($alleenBestaand, "BitFit werkt met Windows, PowerShell, winget, de Microsoft Store en Windows Update. Het downloadt of installeert zelf geen extra programma's.`r`nAlleen BitFit zelf haalt nieuwe versies op van github.com/vitall-it/BitFit, en plaatst ze alleen als de digitale handtekening van VitAll IT klopt.")
+
+# Wekelijks vanzelf bijwerken (geplande taak, standaard aan)
+$script:weekVink = New-Object System.Windows.Forms.CheckBox
+$script:weekVink.Text = 'Elke zondag 12:00 software bijwerken'
+$script:weekVink.Dock = 'Top'
+$script:weekVink.Height = 40
+$script:weekVink.CheckAlign = 'TopLeft'
+$script:weekVink.TextAlign = 'TopLeft'
+$script:weekVink.ForeColor = $script:kWit
+$script:weekVink.Font = $script:fKlein
+$script:weekVink.Checked = $true
+$script:weekVink.Enabled = $false
+$script:weekVinkLaden = $true
+$script:tipsZij.SetToolTip($script:weekVink, "BitFit werkt dan elke zondag om 12:00 op de achtergrond je software bij (winget, Microsoft Store en Windows Update), ook als BitFit niet open staat.`r`nStaat de pc dan uit, dan gebeurt het bij de eerstvolgende keer aanzetten.`r`nAlleen bijwerken: verwijderen en versnellen vragen keuzes van jou en gaan nooit vanzelf.")
+$script:weekVink.add_CheckedChanged({
+    if ($script:weekVinkLaden) { return }
+    Invoke-Veilig { Set-WekelijksAan $script:weekVink.Checked }
+})
+function Set-WekelijksAan([bool]$Aan) {
+    $taakNaam = 'BitFit - software bijwerken (wekelijks)'
+    $script:form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        $taak = Get-ScheduledTask -TaskName $taakNaam -ErrorAction SilentlyContinue
+        if ($Aan) {
+            if ($taak) { Enable-ScheduledTask -InputObject $taak -ErrorAction Stop | Out-Null }
+            $script:taakTekst = Update-WekelijkseTaak
+            Write-Log 'Wekelijks bijwerken aangezet.'
+        } else {
+            if ($taak) { Disable-ScheduledTask -InputObject $taak -ErrorAction Stop | Out-Null }
+            $script:taakTekst = 'Wekelijks bijwerken staat uit.'
+            Write-Log 'Wekelijks bijwerken uitgezet.'
+        }
+    } catch {
+        Write-Log "Wekelijks bijwerken aan/uit: $($_.Exception.Message)"
+        Show-Melding "Dat lukte niet: $($_.Exception.Message)" 'Warning'
+        $script:weekVinkLaden = $true
+        $script:weekVink.Checked = -not $Aan
+        $script:weekVinkLaden = $false
+    } finally {
+        $script:form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+    $bw = $script:modBijwerken
+    if ($bw.Gescand) {
+        $bw.Info = (($bw.Info -replace '\s*Wekelijk.*$', '') + ' ' + $script:taakTekst).Trim()
+        if (-not $bw.Scannen -and $bw.InfoLabel) { $bw.InfoLabel.Text = $bw.Info }
+    }
+}
+
+# Twee links: het laatste rapport, en de rest onder 'Meer'
+$linkRij = New-Object System.Windows.Forms.Panel
+$linkRij.Dock = 'Top'
+$linkRij.Height = 24
+$script:meerMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$script:meerMenu.Font = $script:fNormaal
+[void]$script:meerMenu.Items.Add('Logboek openen', $null, { Start-Process notepad.exe -ArgumentList ('"{0}"' -f $script:logBestand) })
+[void]$script:meerMenu.Items.Add('Map met logboeken en rapporten', $null, { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $script:werkMap) })
+[void]$script:meerMenu.Items.Add('Herstelpunten', $null, { Invoke-Veilig { Show-Herstelpunten } })
+[void]$script:meerMenu.Items.Add('Zoeken naar nieuwe versie', $null, {
+    Invoke-Veilig {
+        if (-not (Test-UpdateMogelijk)) { Show-Melding 'Deze versie van BitFit is niet via GitHub geïnstalleerd en werkt zichzelf daarom niet bij.'; return }
+        $script:updateHandmatig = $true
+        Start-UpdateZoeken
+    }
+})
+
+# Melding als er een nieuwe versie klaarstaat (verborgen tot dan)
+$script:updateLink = New-ZijLink 'Nieuwe versie staat klaar: herstarten' { Invoke-Veilig { Start-BitFitOpnieuw } }
+$script:updateLink.Dock = 'Top'
+$script:updateLink.Height = 24
+$script:updateLink.LinkColor = $script:kOranje
+$script:updateLink.Visible = $false
+$script:meerLink = New-ZijLink 'Meer ▾' { $script:meerMenu.Show($script:meerLink, (New-Object System.Drawing.Point(0, $script:meerLink.Height))) }
+$script:meerLink.Dock = 'Left'
+$script:meerLink.AutoSize = $true
+$rapLink = New-ZijLink 'Laatste rapport' {
+    $r = Get-ChildItem -LiteralPath (Join-Path $script:werkMap 'rapporten') -Filter '*.html' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($r) { Start-Process $r.FullName } else { Show-Melding 'Er is nog geen rapport. Dat komt er na de eerste keer uitvoeren.' }
+}
+$rapLink.Dock = 'Left'
+$rapLink.AutoSize = $true
+$rapLink.Padding = New-Object System.Windows.Forms.Padding(0, 0, 14, 0)
+$linkRij.Controls.Add($script:meerLink)
+$linkRij.Controls.Add($rapLink)
+
+$zijOnder.Controls.Add($linkRij)
+$zijOnder.Controls.Add($script:weekVink)
+$zijOnder.Controls.Add($alleenBestaand)
+$zijOnder.Controls.Add($script:updateLink)
+
+# Herstelpunten staan niet in een gewone map: Windows bewaart ze in een beveiligde systeemmap.
+# Daarom een overzicht, met de mogelijkheid Systeemherstel te openen.
+function Show-Herstelpunten {
+    $script:form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $punten = @()
+    try { $punten = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber -Descending) } catch { }
+    $script:form.Cursor = [System.Windows.Forms.Cursors]::Default
+    if ($punten.Count -eq 0) {
+        $lijst = 'Er zijn geen herstelpunten, of Systeembeveiliging staat uit.'
+    } else {
+        $lijst = ($punten | Select-Object -First 15 | ForEach-Object {
+            $punt = $_
+            $wanneer = $(try { '{0:dd-MM-yyyy HH:mm}' -f $punt.ConvertToDateTime($punt.CreationTime) } catch { [string]$punt.CreationTime })
+            '{0}    {1}' -f $wanneer, $punt.Description
+        }) -join "`r`n"
+        if ($punten.Count -gt 15) { $lijst += "`r`n... en nog $($punten.Count - 15) oudere" }
+    }
+    $tekst = "Herstelpunten op deze pc (nieuwste bovenaan):`r`n`r`n$lijst`r`n`r`n" +
+        "Herstelpunten staan niet in een gewone map: Windows bewaart ze in een beveiligde systeemmap. Je gebruikt ze via Systeemherstel.`r`n`r`n" +
+        "Systeemherstel nu openen? Er verandert pas iets als je daar zelf een herstelpunt kiest en bevestigt."
+    if (Show-Vraag $tekst) { Start-Process -FilePath "$env:windir\System32\rstrui.exe" }
+}
+
+function Get-ModulePictogram([string]$Naam, [string]$Bron, [int]$Maat) {
+    # 1. de oude snelkoppeling, als die er is (zoals op de laptop)
+    foreach ($lnk in @((Join-Path $script:map "oude-snelkoppelingen\$Naam.lnk"), (Join-Path ([Environment]::GetFolderPath('Desktop')) "$Naam.lnk"))) {
+        if (-not (Test-Path -LiteralPath $lnk)) { continue }
+        try {
+            $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($lnk)
+            if ($ic) { $b = $ic.ToBitmap(); $ic.Dispose(); return $b }
+        } catch { }
+    }
+    # 2. hetzelfde Windows-pictogram, via een tijdelijke snelkoppeling (werkt op elke pc)
+    if ($Bron) {
+        $tmp = Join-Path $env:TEMP ('bitfit-pictogram-{0}.lnk' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
+        try {
+            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)
+            $sc.TargetPath = "$env:SystemRoot\explorer.exe"
+            $sc.IconLocation = [Environment]::ExpandEnvironmentVariables($Bron)
+            $sc.Save()
+            $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($tmp)
+            if ($ic) { $b = $ic.ToBitmap(); $ic.Dispose(); return $b }
+        } catch {
+        } finally {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $null
+}
+
+$script:actieveModule = $null
+function Show-Module($Module) {
+    if (-not $Module -or -not $Module.Paneel) { return }
+    if ($script:actieveModule -eq $Module) { return }
+    $script:actieveModule = $Module
+    foreach ($mod in $script:modules) { $mod.Paneel.Visible = ($mod -eq $Module) }
+    $Module.Paneel.BringToFront()
+    foreach ($mod in $script:modules) { if ($mod.ZijItem) { $mod.ZijItem.Invalidate() } }
+}
+
+$script:zijItems = @()
+foreach ($mod in $script:modules) {
+    $item = New-GladPaneel
+    $item.Dock = 'Top'
+    $item.Height = 74
+    $item.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $item.Tag = $mod
+    $mod.ZijItem = $item
+    $mod.Pictogram = Get-ModulePictogram $mod.Snelkoppeling $mod.PictogramBron (S 32)
+    $item.add_Paint({
+        param($afz, $e)
+        try {
+            $m = $afz.Tag
+            $g = $e.Graphics
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $actief = ($script:actieveModule -eq $m)
+            $achter = $(if ($actief) { $script:kZijActief } elseif ($m.Hover) { $script:kZijHover } else { $script:kDonkerblauw })
+            $g.Clear($achter)
+            $h = $afz.ClientSize.Height
+            if ($actief) { $g.FillRectangle($script:oranjeKwast, 0, 0, (S 5), $h) }
+            $maat = S 32
+            $px = S 20; $py = [int](($h - $maat) / 2)
+            if ($m.Pictogram) {
+                $g.DrawImage($m.Pictogram, $px, $py, $maat, $maat)
+            } else {
+                $kw = New-Object System.Drawing.SolidBrush($script:kMint)
+                $g.FillRectangle($kw, $px, $py, $maat, $maat); $kw.Dispose()
+                [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$m.Nr, $script:fGroot, (New-Object System.Drawing.Rectangle($px, $py, $maat, $maat)), $script:kDonkerblauw,
+                    ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter))
+            }
+            $tx = $px + $maat + (S 14)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, ('{0}. {1}' -f $m.Nr, $m.Naam), $script:fTegel, (New-Object System.Drawing.Point($tx, (S 17))), $script:kWit, $achter)
+            $status = Get-ZijStatus $m
+            $kleur = $(if ($status -like 'Bezig*') { $script:kOranje } else { $script:kMint })
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $status, $script:fNormaal, (New-Object System.Drawing.Point(($tx + 1), (S 40))), $kleur, $achter)
+        } catch { }
+    })
+    $item.add_Click({ param($afz, $e) Show-Module $afz.Tag })
+    $item.add_MouseEnter({ param($afz, $e) $afz.Tag.Hover = $true; $afz.Invalidate() })
+    $item.add_MouseLeave({ param($afz, $e) $afz.Tag.Hover = $false; $afz.Invalidate() })
+    $script:zijItems += $item
+}
+$zijRuimte = New-Object System.Windows.Forms.Panel
+$zijRuimte.Dock = 'Top'
+$zijRuimte.Height = 14
+$zijRuimte.BackColor = $script:kDonkerblauw
+# Dock Top: wat het laatst wordt toegevoegd, komt bovenaan
+$zij.Controls.Add($zijOnder)
+for ($i = $script:zijItems.Count - 1; $i -ge 0; $i--) { $zij.Controls.Add($script:zijItems[$i]) }
+$zij.Controls.Add($zijRuimte)
+
+# ------------------------------------------------------------------ rechts: de onderdelen
+$inhoud = New-Object System.Windows.Forms.Panel
+$inhoud.Dock = 'Fill'
+$inhoud.BackColor = $script:kWit
+
+$moduleHouder = New-Object System.Windows.Forms.Panel
+$moduleHouder.Dock = 'Fill'
+$moduleHouder.Padding = New-Object System.Windows.Forms.Padding(22, 10, 22, 6)
+$moduleHouder.BackColor = $script:kWit
+
+$script:tips = New-Object System.Windows.Forms.ToolTip
+function New-VernieuwKnop($M, [scriptblock]$Klik, [string]$Tip) {
+    $k = New-GladPaneel
+    $k.Size = New-Object System.Drawing.Size(34, 34)
+    $k.Dock = 'Top'
+    $k.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $k.Tag = @{ Module = $M; Hover = $false; Klik = $Klik }
+    $script:tips.SetToolTip($k, $Tip)
+    $k.add_Paint({
+        param($afz, $e)
+        try {
+            $d = $afz.Tag; $m = $d.Module
+            $g = $e.Graphics
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $w = [single]$afz.ClientSize.Width; $h = [single]$afz.ClientSize.Height
+            $kan = -not $script:bezig -and -not $m.Scannen
+            $g.Clear($(if ($d.Hover -and $kan) { $script:kTintBlauw } else { $script:kWit }))
+            $rand = New-Object System.Drawing.Pen($(if ($kan -or $m.Scannen) { $script:kDonkerblauw } else { $script:kUit }), 1)
+            $g.DrawRectangle($rand, 0, 0, [int]$w - 1, [int]$h - 1)
+            $kleur = $(if ($m.Scannen) { $script:kOranje } elseif ($kan) { $script:kDonkerblauw } else { $script:kUit })
+            $hoek = $(if ($m.Scannen) { [single](($script:klok.Elapsed.TotalSeconds * 300) % 360) } else { [single]0 })
+            $g.TranslateTransform($w / 2, $h / 2)
+            $g.RotateTransform($hoek)
+            $r = [single]($w * 0.27)
+            $dik = [single][Math]::Max(2.0, $w * 0.075)
+            $pen = New-Object System.Drawing.Pen($kleur, $dik)
+            $kwast = New-Object System.Drawing.SolidBrush($kleur)
+            $pijl = [single]($w * 0.13)
+            foreach ($begin in 25, 205) {
+                $g.DrawArc($pen, -$r, -$r, 2 * $r, 2 * $r, [single]$begin, [single]125)
+                $a = ($begin + 125) * [Math]::PI / 180
+                $px = $r * [Math]::Cos($a); $py = $r * [Math]::Sin($a)
+                $tx = -[Math]::Sin($a); $ty = [Math]::Cos($a)      # richting van de pijl (met de klok mee)
+                $nx = [Math]::Cos($a); $ny = [Math]::Sin($a)       # loodrecht daarop
+                $punten = [System.Drawing.PointF[]]@(
+                    (New-Object System.Drawing.PointF([single]($px + $tx * $pijl), [single]($py + $ty * $pijl))),
+                    (New-Object System.Drawing.PointF([single]($px + $nx * $pijl * 0.85), [single]($py + $ny * $pijl * 0.85))),
+                    (New-Object System.Drawing.PointF([single]($px - $nx * $pijl * 0.85), [single]($py - $ny * $pijl * 0.85))))
+                $g.FillPolygon($kwast, $punten)
+            }
+            $g.ResetTransform()
+            $pen.Dispose(); $kwast.Dispose(); $rand.Dispose()
+        } catch { }
+    })
+    $k.add_MouseEnter({ param($afz, $e) $afz.Tag.Hover = $true; $afz.Invalidate() })
+    $k.add_MouseLeave({ param($afz, $e) $afz.Tag.Hover = $false; $afz.Invalidate() })
+    $k.add_Click({
+        param($afz, $e)
+        $d = $afz.Tag
+        if ($script:bezig -or $d.Module.Scannen) { return }
+        $blok = $d.Klik
+        Invoke-Veilig $blok
+    })
+    $M.VernieuwKnop = $k
+    return $k
+}
+
+function New-ModulePaneel($M, [object[]]$Balk, [object[]]$Onder, [scriptblock]$Vernieuw = $null, [string]$VernieuwTekst = 'Vernieuwen') {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Dock = 'Fill'
+    $p.Visible = $false
+    $p.BackColor = $script:kWit
+    $M.Paneel = $p
+
+    # kop
+    $kp = New-Object System.Windows.Forms.Panel
+    $kp.Dock = 'Top'
+    $t = New-Object System.Windows.Forms.Label
+    $t.Text = $M.Naam
+    $t.Font = $script:fKop
+    $t.ForeColor = $script:kDonkerblauw
+    $t.Dock = 'Top'
+    $t.Height = $t.PreferredHeight
+    $u = New-Object System.Windows.Forms.Label
+    $u.Text = $M.Uitleg
+    $u.AutoEllipsis = $true
+    $u.ForeColor = $script:kZacht
+    $u.Dock = 'Top'
+    $u.Height = $u.PreferredHeight + 2
+    $M.InfoLabel = New-Object System.Windows.Forms.Label
+    $M.InfoLabel.AutoEllipsis = $true
+    $M.InfoLabel.ForeColor = $script:kGrijs
+    $M.InfoLabel.Dock = 'Top'
+    $M.InfoLabel.Height = $M.InfoLabel.PreferredHeight + 2
+    $M.InfoLabel.Text = 'Nog niet bekeken.'
+    # Dock Top: het laatst toegevoegde komt bovenaan
+    $kp.Controls.AddRange(@($M.InfoLabel, $u, $t))
+    $kp.Height = $t.Height + $u.Height + $M.InfoLabel.Height + 6
+
+    # knoppenbalk, met rechts de vernieuwknop (boven de rechterkant van de tabel)
+    $fb = New-Object System.Windows.Forms.FlowLayoutPanel
+    $fb.Dock = 'Fill'
+    $fb.Padding = New-Object System.Windows.Forms.Padding(0, 2, 0, 10)
+    foreach ($c in $Balk) { [void]$fb.Controls.Add($c) }
+    $balkHoogte = [Math]::Max($fb.GetPreferredSize((New-Object System.Drawing.Size(3000, 0))).Height, 46)
+    $balkPaneel = New-Object System.Windows.Forms.Panel
+    $balkPaneel.Dock = 'Top'
+    $balkPaneel.Height = $balkHoogte
+    $balkPaneel.Controls.Add($fb)
+    if ($Vernieuw) {
+        $vkHouder = New-Object System.Windows.Forms.Panel
+        $vkHouder.Dock = 'Right'
+        $vkHouder.Width = 40
+        $vkHouder.Padding = New-Object System.Windows.Forms.Padding(6, 2, 0, 0)
+        $vkHouder.Controls.Add((New-VernieuwKnop $M $Vernieuw $VernieuwTekst))
+        $balkPaneel.Controls.Add($vkHouder)
+    }
+    $M.Knoppen = @($Balk | Where-Object { $_ -is [System.Windows.Forms.Button] })
+
+    # lijst
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.Dock = 'Fill'
+    $lv.View = 'Details'
+    $lv.CheckBoxes = $true
+    $lv.FullRowSelect = $true
+    $lv.MultiSelect = $false
+    $lv.HideSelection = $false
+    $lv.ShowGroups = $true
+    $lv.Font = $script:fLijst
+    $lv.Tag = $M
+    for ($k = 0; $k -lt $M.Kolommen.Count; $k++) { [void]$lv.Columns.Add($M.Kolommen[$k], (S $M.Breedtes[$k])) }
+    $lv.add_ItemCheck({
+        param($afz, $e)
+        if ($script:programmatisch) { return }
+        $taak = $afz.Items[$e.Index].Tag
+        if ($script:uitvoeren) { $e.NewValue = $e.CurrentValue; return }
+        if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and (-not $taak.KanUitvoeren -or $taak.Status -eq 'Gedaan')) {
+            $e.NewValue = $e.CurrentValue
+        }
+    })
+    $lv.add_ItemChecked({
+        param($afz, $e)
+        if ($script:programmatisch) { return }
+        $e.Item.Tag.Gekozen = $e.Item.Checked
+        Update-Tellers
+    })
+    $lv.add_SelectedIndexChanged({
+        param($afz, $e)
+        if ($afz.SelectedItems.Count -gt 0) { Show-Details $afz.Tag $afz.SelectedItems[0].Tag } else { Show-Details $afz.Tag $null }
+    })
+    # Klikken op een adviesregel laat Windows het (verborgen) vinkje weer tekenen; meteen weer weghalen
+    $lv.add_MouseUp({ param($afz, $e) Hide-AdviesVinkjes $afz.Tag })
+    $lv.add_KeyUp({ param($afz, $e) Hide-AdviesVinkjes $afz.Tag })
+    # Dubbelklikken op een adviesregel met een knop = op die knop drukken
+    $lv.add_MouseDoubleClick({
+        param($afz, $e)
+        $hit = $afz.HitTest($e.Location)
+        if (-not $hit.Item) { return }
+        $taak = $hit.Item.Tag
+        if ($taak.Openen -and -not $taak.KanUitvoeren) { Invoke-Veilig { & $taak.Openen $taak.Data } }
+    })
+    $lv.add_Resize({
+        param($afz, $e)
+        $rest = $afz.ClientSize.Width - 4
+        for ($k = 1; $k -lt $afz.Columns.Count; $k++) { $rest -= $afz.Columns[$k].Width }
+        if ($rest -gt (S 180)) { $afz.Columns[0].Width = $rest }
+    })
+    $M.Lv = $lv
+
+    # uitleg onderin
+    $det = New-Object System.Windows.Forms.Panel
+    $det.Dock = 'Bottom'
+    $det.Height = 100
+    $det.Padding = New-Object System.Windows.Forms.Padding(0, 8, 0, 2)
+    $det.BackColor = $script:kWit
+    $M.DetTitel = New-Object System.Windows.Forms.Label
+    $M.DetTitel.Dock = 'Top'
+    $M.DetTitel.Height = 22
+    $M.DetTitel.Font = $script:fVet
+    $M.DetTitel.ForeColor = $script:kDonkerblauw
+    $M.DetTitel.AutoEllipsis = $true
+    $M.DetTekst = New-Object System.Windows.Forms.RichTextBox
+    $M.DetTekst.Dock = 'Fill'
+    $M.DetTekst.Multiline = $true
+    $M.DetTekst.DetectUrls = $false
+    $M.DetTekst.ReadOnly = $true
+    $M.DetTekst.BorderStyle = 'None'
+    $M.DetTekst.BackColor = $script:kWit
+    $M.DetTekst.ForeColor = $script:kZacht
+    $M.DetTekst.ScrollBars = 'Vertical'
+    $openP = New-Object System.Windows.Forms.Panel
+    $openP.Dock = 'Right'
+    $openP.Width = 190
+    $openP.Padding = New-Object System.Windows.Forms.Padding(14, 0, 0, 0)
+    $M.KnopOpenen = New-Knop 'Openen' $null
+    $M.KnopOpenen.AutoSize = $false
+    $M.KnopOpenen.Dock = 'Top'
+    $M.KnopOpenen.Height = 32
+    $M.KnopOpenen.Visible = $false
+    $M.KnopOpenen.Tag = $M
+    $M.KnopOpenen.add_Click({
+        param($afz, $e)
+        $mod = $afz.Tag
+        Invoke-Veilig {
+            if ($mod.Lv.SelectedItems.Count -gt 0) {
+                $taak = $mod.Lv.SelectedItems[0].Tag
+                if ($taak.Openen) { & $taak.Openen $taak.Data }
+            }
+        }
+    })
+    $openP.Controls.Add($M.KnopOpenen)
+    $det.Controls.Add($M.DetTekst)
+    $det.Controls.Add($openP)
+    $det.Controls.Add($M.DetTitel)
+    $M.DetPaneel = $det
+    $M.OpenPaneel = $openP
+    $M.DetTekst.BringToFront()
+
+    $sch = New-Object System.Windows.Forms.Panel
+    $sch.Dock = 'Bottom'
+    $sch.Height = 1
+    $sch.BackColor = $script:kLijn
+
+    # onderbalk: opties en 'alleen dit onderdeel'
+    $ob = New-Object System.Windows.Forms.Panel
+    $ob.Dock = 'Bottom'
+    $ob.Height = 42
+    $ob.Padding = New-Object System.Windows.Forms.Padding(0, 6, 0, 4)
+    $M.KnopUitvoeren = New-Knop 'Alleen dit onderdeel uitvoeren (0)' $null
+    $M.KnopUitvoeren.Dock = 'Right'
+    $M.KnopUitvoeren.Tag = $M
+    $M.KnopUitvoeren.Enabled = $false
+    $M.KnopUitvoeren.add_Click({ param($afz, $e) $mod = $afz.Tag; Invoke-Veilig { Request-Uitvoeren @($mod) } })
+    $of = New-Object System.Windows.Forms.FlowLayoutPanel
+    $of.Dock = 'Fill'
+    $of.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+    foreach ($c in $Onder) { [void]$of.Controls.Add($c) }
+    $ob.Controls.Add($of)
+    $ob.Controls.Add($M.KnopUitvoeren)
+
+    # volgorde: het laatst toegevoegde element komt het verst naar buiten
+    $p.Controls.Add($lv)
+    $p.Controls.Add($sch)
+    $p.Controls.Add($det)
+    $p.Controls.Add($ob)
+    $p.Controls.Add($balkPaneel)
+    $p.Controls.Add($kp)
+    $lv.BringToFront()
+    $p.Tag = $M
+    $p.add_Resize({ param($afz, $e) Set-DetailsHoogte $afz.Tag })
+    $p.add_VisibleChanged({ param($afz, $e) if ($afz.Visible) { Hide-AdviesVinkjes $afz.Tag; Set-DetailsHoogte $afz.Tag } })
+    $moduleHouder.Controls.Add($p)
+}
+
+function New-Vinkje([string]$Tekst, [bool]$Aan, [scriptblock]$Wijzig) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $Tekst
+    $c.Checked = $Aan
+    $c.AutoSize = $true
+    $c.ForeColor = $script:kZacht
+    $c.Margin = New-Object System.Windows.Forms.Padding(0, 4, 18, 0)
+    $c.add_CheckedChanged($Wijzig)
+    return $c
+}
+
+# --- 1. Software verwijderen
+$lblZoek = New-Object System.Windows.Forms.Label
+$lblZoek.Text = 'Zoeken:'
+$lblZoek.AutoSize = $true
+$lblZoek.Margin = New-Object System.Windows.Forms.Padding(0, 7, 4, 0)
+$zoekVak = New-Object System.Windows.Forms.TextBox
+$zoekVak.Width = 240
+$zoekVak.Margin = New-Object System.Windows.Forms.Padding(0, 3, 14, 0)
+$zoekVak.add_TextChanged({ param($afz, $e) $script:zoekTekst = $afz.Text.Trim(); Update-ModuleLijst $script:modVerwijderen })
+$vinkStore = New-Vinkje 'Store-apps tonen' $true { param($afz, $e) $script:toonStore = $afz.Checked; Update-ModuleLijst $script:modVerwijderen }
+$vinkStore.Margin = New-Object System.Windows.Forms.Padding(0, 6, 14, 0)
+New-ModulePaneel $script:modVerwijderen @(
+    $lblZoek, $zoekVak, $vinkStore,
+    (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVerwijderen.Taken) { Set-Gekozen $t $false }; Update-Tellers })
+) @(
+    (New-Vinkje 'Stil verwijderen waar mogelijk (zonder vragen van het verwijderprogramma)' $false { param($afz, $e) $script:stilVerwijderen = $afz.Checked })
+) { Start-SoftwareScan } 'Lijst opnieuw inlezen'
+$script:modVerwijderen.Lv.add_ColumnClick({
+    param($afz, $e)
+    $velden = @('Naam', 'Uitgever', 'Versie', 'GrootteMB', 'Datum', 'LetOp')
+    if ($e.Column -ge $velden.Count) { return }
+    $veld = $velden[$e.Column]
+    if ($script:swSorteerVeld -eq $veld) { $script:swSorteerAflopend = -not $script:swSorteerAflopend }
+    else { $script:swSorteerVeld = $veld; $script:swSorteerAflopend = ($veld -in 'GrootteMB', 'Datum') }
+    Update-ModuleLijst $script:modVerwijderen
+})
+
+# --- 2. Windows versnellen
+New-ModulePaneel $script:modVersnellen @(
+    (New-Knop 'Veilige keuzes aanvinken' {
+        foreach ($t in $script:modVersnellen.Taken) {
+            if ($t.KanUitvoeren -and $t.Status -ne 'Gedaan' -and $t.Data.Risico -in 'Geen', 'Laag' -and $t.Groep -notin 'Processen', 'Onderhoud') { Set-Gekozen $t $true }
+        }
+        Update-Tellers
+    }),
+    (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVersnellen.Taken) { Set-Gekozen $t $false }; Update-Tellers }),
+    (New-Knop 'Wijzigingen terugdraaien...' { Invoke-Veilig { Set-Bezig $true; try { Invoke-Herstel } finally { Set-Bezig $false } } })
+) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
+
+# --- 3. Software bijwerken
+New-ModulePaneel $script:modBijwerken @(
+    (New-Knop 'Alle updates aanvinken' {
+        foreach ($t in $script:modBijwerken.Taken) { if ($t.Groep -in 'programmas', 'store', 'windows') { Set-Gekozen $t $true } }
+        Update-Tellers
+    }),
+    (New-Knop 'Niets aanvinken' { foreach ($t in $script:modBijwerken.Taken) { Set-Gekozen $t $false }; Update-Tellers }),
+    (New-Knop 'Windows Update openen' { Start-Process 'ms-settings:windowsupdate' })
+) @() { Start-ZoekenUpdates } 'Opnieuw zoeken naar updates'
+
+# ------------------------------------------------------------------ voortgangsblok onderaan
+$vg = New-Object System.Windows.Forms.Panel
+$vg.Dock = 'Bottom'
+$vg.Height = 100
+$vg.BackColor = $script:kTintMint
+$script:vg = $vg
+
+function New-Balk {
+    $b = New-GladPaneel
+    $b.Tag = @{ Waarde = 0.0; Bezig = $false }
+    $b.add_Paint({
+        param($afz, $e)
+        try {
+            $d = $afz.Tag
+            $g = $e.Graphics
+            $w = $afz.ClientSize.Width; $h = $afz.ClientSize.Height
+            $g.Clear($script:kWit)
+            $vul = New-Object System.Drawing.SolidBrush($script:kDonkerblauw)
+            if ($d.Waarde -gt 0) { $g.FillRectangle($vul, 0, 0, [int]($w * [Math]::Min(1.0, $d.Waarde)), $h) }
+            if ($d.Bezig) {
+                $breed = [int]($w * 0.22)
+                $pos = (($script:klok.Elapsed.TotalSeconds % 1.6) / 1.6) * ($w + $breed) - $breed
+                $g.FillRectangle($script:oranjeKwast, [int]$pos, 0, $breed, $h)
+            }
+            $vul.Dispose()
+        } catch { }
+    })
+    return $b
+}
+
+function New-VgLabel([System.Drawing.Font]$Font, $Kleur, [string]$Uitlijning = 'MiddleLeft') {
+    $l = New-Object System.Windows.Forms.Label
+    $l.AutoSize = $false
+    $l.AutoEllipsis = $true
+    $l.Font = $Font
+    $l.ForeColor = $Kleur
+    $l.TextAlign = $Uitlijning
+    $l.BackColor = $script:kTintMint
+    return $l
+}
+$script:lblActie      = New-VgLabel $script:fTegel $script:kDonkerblauw
+$script:lblActieTijd  = New-VgLabel $script:fTegel $script:kDonkerblauw 'MiddleRight'
+$script:lblFase       = New-VgLabel $script:fNormaal $script:kZacht
+$script:balkActie     = New-Balk
+$script:lblTotaal     = New-VgLabel $script:fNormaal $script:kTekst
+$script:lblTotaalTijd = New-VgLabel $script:fNormaal $script:kTekst 'MiddleRight'
+$script:balkTotaal    = New-Balk
+
+$script:knopStart = New-Knop 'Alles starten (0)' { Invoke-Veilig { Request-Uitvoeren $script:modules } } -Primair
+$script:knopStart.AutoSize = $false
+$script:knopStart.Font = $script:fGroot
+$script:knopStart.Enabled = $false
+$script:knopStop = New-Knop 'Stoppen na deze actie' {
+    $script:stopGevraagd = $true
+    $script:knopStop.Enabled = $false
+    $script:knopStop.Text = 'Stopt na deze actie...'
+}
+$script:knopStop.AutoSize = $false
+$script:knopStop.Visible = $false
+$script:vinkHerstel = New-Vinkje 'Eerst een herstelpunt maken' $true { param($afz, $e) $script:maakHerstelpunt = $afz.Checked }
+$script:vinkHerstel.BackColor = $script:kTintMint
+
+$vgLijn = New-Object System.Windows.Forms.Panel
+$vgLijn.Dock = 'Top'
+$vgLijn.Height = 1
+$vgLijn.BackColor = $script:kMint
+$vg.Controls.Add($vgLijn)
+$vg.Controls.AddRange(@($script:lblActie, $script:lblActieTijd, $script:lblFase, $script:balkActie, $script:lblTotaal, $script:lblTotaalTijd, $script:balkTotaal, $script:knopStart, $script:knopStop, $script:vinkHerstel))
+
+$vg.add_Resize({
+    $w = $script:vg.ClientSize.Width
+    $pad = S 22
+    $kb = S 230; $kh = S 46
+    $xr = $w - $pad - $kb
+    $script:knopStart.SetBounds($xr, (S 12), $kb, $kh)
+    $script:knopStop.SetBounds($xr, (S 12), $kb, $kh)
+    $script:vinkHerstel.Location = New-Object System.Drawing.Point($xr, (S 64))
+    $lw = [Math]::Max((S 200), $xr - $pad - (S 28))
+    $tw = S 160
+    $script:lblActie.SetBounds($pad, (S 8), ($lw - $tw), (S 22))
+    $script:lblActieTijd.SetBounds(($pad + $lw - $tw), (S 8), $tw, (S 22))
+    $script:lblFase.SetBounds($pad, (S 30), $lw, (S 18))
+    $script:balkActie.SetBounds($pad, (S 50), $lw, (S 6))
+    $script:lblTotaal.SetBounds($pad, (S 60), ($lw - $tw), (S 20))
+    $script:lblTotaalTijd.SetBounds(($pad + $lw - $tw), (S 60), $tw, (S 20))
+    $script:balkTotaal.SetBounds($pad, (S 83), $lw, (S 6))
+})
+
+function Update-Voortgang {
+    if (-not $script:lblActie) { return }
+    $nu = Get-Date
+    if ($script:uitvoeren) {
+        $script:lblActie.Text = $(if ($script:actieTitel) { "Nu: $($script:actieTitel)" } else { 'Bezig...' })
+        $script:lblActieTijd.Text = $(if ($script:actieStart) { 'Deze actie: ' + (Format-Duur ($nu - $script:actieStart)) } else { '' })
+        $script:lblFase.Text = $script:faseTekst
+        $script:balkActie.Tag.Bezig = $true
+        $script:balkActie.Tag.Waarde = 0.0
+        $tekst = 'Totaal: {0} van {1} klaar   ·   {2} gelukt   ·   {3} mislukt' -f $script:runKlaar, $script:runTotaal, $script:runOk, $script:runFout
+        if ($script:stopGevraagd) { $tekst += '   ·   stopt na deze actie' }
+        $script:lblTotaal.Text = $tekst
+        $script:lblTotaalTijd.Text = $(if ($script:runStart) { 'Doorlooptijd ' + (Format-Duur ($nu - $script:runStart)) } else { '' })
+        $script:balkTotaal.Tag.Waarde = $(if ($script:runTotaal -gt 0) { $script:runKlaar / $script:runTotaal } else { 0.0 })
+    } else {
+        $scan = $script:scanModule
+        if ($script:wachtendeStart) {
+            $script:lblActie.Text = 'Start zodra BitFit klaar is met bekijken'
+            $script:lblFase.Text = $(if ($scan -and $scan.InfoLabel) { "$($scan.Naam): $($scan.InfoLabel.Text)" } else { 'Even geduld...' })
+        } elseif ($script:bezig) {
+            $script:lblActie.Text = $(if ($scan) { "Nog bezig met bekijken: $($scan.Naam)" } else { 'Even bezig met bekijken...' })
+            $script:lblFase.Text = $(if ($scan -and $scan.InfoLabel) { "$($scan.InfoLabel.Text)   ·   Je kunt al aanvinken en op Alles starten klikken; BitFit begint zodra dit klaar is." } else { $script:gekozenTekst })
+        } else {
+            $script:lblActie.Text = 'Klaar om te starten'
+            $script:lblFase.Text = $script:gekozenTekst
+        }
+        $script:lblActieTijd.Text = ''
+        $script:balkActie.Tag.Bezig = [bool]$script:bezig
+        $script:balkActie.Tag.Waarde = 0.0
+        $script:lblTotaal.Text = $script:vorigeRun
+        $script:lblTotaalTijd.Text = ''
+        $script:balkTotaal.Tag.Waarde = 0.0
+    }
+    $script:balkActie.Invalidate()
+    $script:balkTotaal.Invalidate()
+}
+
+# ------------------------------------------------------------------ alles in het venster zetten
+$inhoud.Controls.Add($moduleHouder)
+$inhoud.Controls.Add($vg)
+$moduleHouder.BringToFront()
+$form.Controls.Add($inhoud)
+$form.Controls.Add($zij)
+$form.Controls.Add($kop)
+$inhoud.BringToFront()
+
+# ------------------------------------------------------------------ klokken
+$script:animKlok = New-Object System.Windows.Forms.Timer
+$script:animKlok.Interval = 30
+$script:logoBezig = $true
+$script:animKlok.add_Tick({
+    # De stippen rusten het grootste deel van de tijd: dan hoeft er niets getekend te worden
+    $tijd = $script:klok.Elapsed.TotalSeconds
+    $springt = $false
+    foreach ($i in 0, 1) {
+        $fase = ((($tijd - 0.5 * $i) % 4.8) + 4.8) % 4.8 / 4.8
+        if ($fase -ge 0.73 -and $fase -le 0.94) { $springt = $true }
+    }
+    if ($springt -or $script:logoBezig) { $script:logoPaneel.Invalidate() }
+    $script:logoBezig = $springt
+    if ($script:uitvoeren -or $script:bezig) { $script:balkActie.Invalidate() }
+    foreach ($m in $script:modules) { if ($m.Scannen -and $m.VernieuwKnop) { $m.VernieuwKnop.Invalidate() } }
+})
+$script:secKlok = New-Object System.Windows.Forms.Timer
+$script:secKlok.Interval = 1000
+$script:secKlok.add_Tick({
+    try { Update-Prestaties } catch { }
+    try { Test-UpdateZoeken } catch { }
+    if ($script:wachtendeStart -and -not $script:bezig) {
+        $wacht = $script:wachtendeStart
+        $script:wachtendeStart = $null
+        Update-Tellers
+        Invoke-Veilig { Start-Uitvoeren $wacht }
+    }
+    try { Test-Info } catch { Write-Log "Hardware-info: $_" }
+    try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
+    try { Test-ZoekenUpdates } catch { Write-Log "Zoeken naar updates: $_" }
+    # Windows versnellen meten zodra de lijst met software er is (dan zitten ze elkaar niet in de weg)
+    if ($script:versnelAuto -and -not $script:bezig -and -not $script:modVerwijderen.Scannen) {
+        $script:versnelAuto = $false
+        Invoke-Veilig { Start-VersnelAnalyse }
+    }
+    Update-Voortgang
+    foreach ($m in $script:modules) { if ($m.ZijItem) { $m.ZijItem.Invalidate() } }
+})
+
+$form.add_FormClosing({
+    param($afz, $e)
+    if ($script:bezig) {
+        $wat = $(if ($script:uitvoeren -and $script:actieTitel) { $script:actieTitel } else { 'bekijken' })
+        if (Show-Vraag "BitFit is nog bezig ($wat).`r`n`r`nToch afsluiten? Wat nu loopt, wordt afgebroken. Een programma dat half verwijderd of bijgewerkt is, kan daarna een herstelactie nodig hebben." 'Warning') {
+            Write-Log "Afgesloten tijdens: $wat"
+            [Environment]::Exit(0)
+        }
+        $e.Cancel = $true
+    }
+})
+
+$form.add_Shown({
+    Invoke-Veilig {
+        $wa = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
+        if ($script:form.Width -gt $wa.Width -or $script:form.Height -gt $wa.Height) { $script:form.WindowState = 'Maximized' }
+        $script:form.Activate()
+        Show-Module $(if ($script:startBijwerken) { $script:modBijwerken } else { $script:modVerwijderen })
+        foreach ($mod in $script:modules) { Show-Details $mod $null }
+        Update-Tellers
+        $script:animKlok.Start()
+        $script:secKlok.Start()
+        Set-Grafieken $false
+        Update-Scherm
+        Write-Log "BitFit $script:versie ($script:versieDatum) gestart op $env:COMPUTERNAME."
+        if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
+        Write-Opstart 'venster zichtbaar'
+        Start-Info
+        Start-UpdateZoeken
+        Start-SoftwareScan
+        Start-ZoekenUpdates
+        Start-VersnelVoorwerk
+        $script:versnelAuto = $true
+        Remove-OudeLogboeken
+    }
+})
+
+[void]$form.ShowDialog()
+$script:animKlok.Stop()
+$script:secKlok.Stop()
+[Environment]::Exit(0)
