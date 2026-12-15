@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.22 (15-12-2026) - VitAll IT
+    BitFit 2.24 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.22'
+$script:versie = '2.24'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -2801,12 +2801,11 @@ function Test-ZoekenUpdates {
             -Actie $script:actWinget -Data @{ Alles = $true; Naam = 'alle programma''s'; Nieuw = '' } -Gekozen $true
     }
     foreach ($p in $programmas) {
-        $extra = $(if ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. Daarom staat het vinkje uit. Aanvinken mag: winget installeert dan de nieuwste versie eroverheen." } else { '' })
+        $extra = $(if ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. winget installeert dan de nieuwste versie eroverheen; dat kan geen kwaad. Vink uit als je dat niet wilt." } else { '' })
         New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
             -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken.$extra" `
-            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Onbekend = [bool]$p.Onbekend } -Gekozen (-not $p.Onbekend)
+            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Onbekend = [bool]$p.Onbekend } -Gekozen $true
     }
-    $programmas = @($programmas | Where-Object { -not $_.Onbekend })
 
     # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. De regels staan er
     # altijd, met wanneer het voor het laatst gevraagd is. Minder dan 24 uur geleden: niet aangevinkt.
@@ -3543,16 +3542,47 @@ function Invoke-StilBijwerken {
 
 $script:blokUpdate = {
     $basis = [string]$args[0]; $huidig = [string]$args[1]; $sleutelXml = [string]$args[2]; $map = [string]$args[3]
+    $etagVorig = [string]$args[4]
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
     $wc = New-Object System.Net.WebClient
-    $wc.Headers.Add('Cache-Control', 'no-cache')
     $wc.Encoding = [System.Text.Encoding]::UTF8
     $q = $(if ($basis -like 'http*') { "?t=$([DateTime]::UtcNow.Ticks)" } else { '' })
+
+    # De gewone adressen (.../main/...) worden door GitHub tot 5 minuten bewaard. Daarom eerst bij
+    # GitHub vragen wat de laatste versie (commit) is, en de bestanden van precies die commit ophalen:
+    # die zijn meteen actueel en altijd onderling gelijk. Met de ETag telt een ongewijzigd antwoord
+    # niet mee voor de limiet van GitHub (60 vragen per uur per internetaansluiting).
+    $etag = $etagVorig
+    if ($basis -match '^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/main/$') {
+        $eigenaar = $Matches[1]; $repo = $Matches[2]
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://api.github.com/repos/$eigenaar/$repo/commits/main")
+            $req.UserAgent = 'BitFit'
+            $req.Accept = 'application/vnd.github.sha'
+            $req.Timeout = 20000
+            if ($etagVorig) { $req.Headers.Add('If-None-Match', $etagVorig) }
+            try {
+                $resp = $req.GetResponse()
+                $etag = [string]$resp.Headers['ETag']
+                $lezer = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                $commit = $lezer.ReadToEnd().Trim()
+                $resp.Close()
+                if ($commit -match '^[0-9a-f]{40}$') { $basis = "https://raw.githubusercontent.com/$eigenaar/$repo/$commit/"; $q = '' }
+            } catch [System.Net.WebException] {
+                $r = $_.Exception.Response
+                if ($r -and [int]$r.StatusCode -eq 304) {
+                    # Niets veranderd sinds de vorige keer
+                    return [pscustomobject]@{ Status = 'actueel'; Versie = $huidig; Etag = $etagVorig }
+                }
+            }
+        } catch { }
+    }
+    $wc.Headers.Add('Cache-Control', 'no-cache')
     try { $info = $wc.DownloadString("${basis}versie.json$q") | ConvertFrom-Json }
     catch { return [pscustomobject]@{ Status = 'fout'; Melding = "GitHub niet bereikbaar: $($_.Exception.Message)" } }
     $nieuw = [string]$info.versie
     try { $isNieuwer = ([version]$nieuw -gt [version]$huidig) } catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Onbekend versienummer: $nieuw" } }
-    if (-not $isNieuwer) { return [pscustomobject]@{ Status = 'actueel'; Versie = $nieuw } }
+    if (-not $isNieuwer) { return [pscustomobject]@{ Status = 'actueel'; Versie = $nieuw; Etag = $etag } }
 
     try { $bytes = $wc.DownloadData("${basis}BitFit.ps1$q") }
     catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Downloaden mislukt: $($_.Exception.Message)" } }
@@ -3598,6 +3628,8 @@ function Set-VersieStatus([string]$Tekst, $Kleur, [string]$Tip = '') {
 }
 
 function Start-UpdateZoeken {
+    $stil = [bool]$script:updateStil
+    $script:updateStil = $false
     if (-not (Test-UpdateMogelijk)) { return }
     if ($script:updateTaak) { return }
     # Al een nieuwe versie geplaatst? Niet nog eens: dan zou BitFit-vorige.ps1 de nieuwe versie worden
@@ -3606,8 +3638,9 @@ function Start-UpdateZoeken {
         return
     }
     $script:rsUpdate = New-Werkruimte
-    $script:updateTaak = Start-InWerkruimte $script:rsUpdate $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
-    Set-VersieStatus 'Zoeken naar een nieuwe versie...' $script:kMint
+    $script:updateTaak = Start-InWerkruimte $script:rsUpdate $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map, [string]$script:updateEtag)
+    # Bij de controle elke 3 minuten de regel linksonder niet laten knipperen
+    if (-not $stil) { Set-VersieStatus 'Zoeken naar een nieuwe versie...' $script:kMint }
 }
 
 # Wordt elke seconde aangeroepen; $Handmatig = melding ook als er niets nieuws is
@@ -3620,7 +3653,8 @@ function Test-UpdateZoeken {
     $handmatig = $script:updateHandmatig
     $script:updateHandmatig = $false
     if (-not $res.Count) {
-        Set-VersieStatus 'Nieuwe versie zoeken lukte niet' $script:kMint ([string]$r.Fout)
+        # Bij een stille herhaling (geen internet even) de lichtblauwe melding laten staan
+        if (-not $script:laatstActueel -or $handmatig) { Set-VersieStatus 'Nieuwe versie zoeken lukte niet' $script:kMint ([string]$r.Fout) }
         Write-Log "Nieuwe versie zoeken mislukt: $($r.Fout)"
         if ($handmatig) { Show-Melding "Zoeken naar een nieuwe versie lukte niet: $($r.Fout)" 'Warning' }
         return
@@ -3628,6 +3662,8 @@ function Test-UpdateZoeken {
     $res = $res[0]
     switch ($res.Status) {
         'actueel' {
+            $script:laatstActueel = Get-Date
+            if ($res.Etag) { $script:updateEtag = [string]$res.Etag }
             Set-VersieStatus ([string][char]0x2713 + ' Je hebt de nieuwste versie') $script:kLichtblauw ("Gecontroleerd om {0:HH:mm} op github.com/vitall-it/BitFit." -f (Get-Date))
             if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versie)." }
         }
@@ -3665,7 +3701,7 @@ function Invoke-StilZelfUpdate {
     if (-not (Test-UpdateMogelijk)) { return }
     try {
         $rs = New-Werkruimte
-        $r = Invoke-InWerkruimte $rs $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
+        $r = Invoke-InWerkruimte $rs $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map, [string]$script:updateEtag)
         $rs.Dispose()
         $res = @($r.Uit | Where-Object { $_ -and $_.Status } | Select-Object -First 1)
         if (-not $res.Count) { Write-Log "Nieuwe versie zoeken mislukt: $($r.Fout)"; return }
@@ -3809,6 +3845,8 @@ $script:logoPaneel = New-GladPaneel
 $script:logoPaneel.Location = New-Object System.Drawing.Point(22, 8)
 $script:logoPaneel.Size = New-Object System.Drawing.Size(170, 80)
 $script:logoPaneel.BackColor = $script:kWit
+$script:logoPaneel.Cursor = [System.Windows.Forms.Cursors]::Hand
+$script:logoPaneel.add_Click({ try { Start-Process 'https://bitfit.vitall.nu' } catch { } })
 $script:logoPaneel.add_Paint({
     param($afz, $e)
     try {
@@ -3954,6 +3992,7 @@ $script:grafLink.add_Paint({
 $script:grafLink.add_Click({ Set-Grafieken $true })
 $kop.Controls.Add($script:grafLink)
 $script:tipsGraf.SetToolTip($script:grafLink, 'Prestatiegrafieken tonen (processor, geheugen, schijf en netwerk)')
+$script:tipsGraf.SetToolTip($script:logoPaneel, 'bitfit.vitall.nu openen')
 
 function Set-Grafieken([bool]$Aan) {
     $script:instellingen.Grafieken = $Aan
@@ -4927,6 +4966,11 @@ $script:secKlok.add_Tick({
         } elseif ($script:opstartFase -eq 2 -and -not $script:modVerwijderen.Scannen -and -not $script:modBijwerken.Scannen) {
             $script:opstartFase = 0
             Start-UpdateZoeken
+            $script:volgendeUpdateCheck = (Get-Date).AddMinutes(3)
+        } elseif ($script:opstartFase -eq 0 -and $script:volgendeUpdateCheck -and (Get-Date) -ge $script:volgendeUpdateCheck) {
+            # Zolang BitFit open staat elke 3 minuten kijken, stil op de achtergrond
+            $script:volgendeUpdateCheck = (Get-Date).AddMinutes(3)
+            if (-not $script:updateGeplaatst -and -not $script:uitvoeren) { $script:updateStil = $true; Start-UpdateZoeken }
         }
     } catch { $script:opstartFase = 0 }
     try { Test-UpdateZoeken } catch { }

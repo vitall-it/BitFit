@@ -16,6 +16,18 @@ try {
     New-Item -ItemType Directory -Path $doel, $oudMap -Force | Out-Null
     $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $q = "?t=$([DateTime]::UtcNow.Ticks)"
+    # De laatste commit opvragen en de bestanden van precies die commit ophalen: die zijn meteen
+    # actueel (de gewone adressen bewaart GitHub tot 5 minuten).
+    try {
+        $req = [System.Net.HttpWebRequest]::Create('https://api.github.com/repos/vitall-it/BitFit/commits/main')
+        $req.UserAgent = 'BitFit'
+        $req.Accept = 'application/vnd.github.sha'
+        $req.Timeout = 20000
+        $resp = $req.GetResponse()
+        $commit = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd().Trim()
+        $resp.Close()
+        if ($commit -match '^[0-9a-f]{40}$') { $basis = "https://raw.githubusercontent.com/vitall-it/BitFit/$commit/"; $q = '' }
+    } catch { }
     $wc = New-Object System.Net.WebClient
     $wc.Headers.Add('Cache-Control', 'no-cache')
     $wc.Encoding = [System.Text.Encoding]::UTF8
