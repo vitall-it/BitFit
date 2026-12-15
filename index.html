@@ -53,6 +53,8 @@ kbd{font-family:inherit;font-size:.92em;border:1px solid var(--lijn);border-bott
 .voet .raster{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between}
 .voet a{color:var(--blauw)}
 details{max-width:62ch}
+.weg{margin:8px 0;padding-left:20px}.weg li{margin:4px 0}
+.pad{font:inherit;color:#fff;background:var(--blauw);border:0;padding:2px 8px;cursor:pointer}.pad.klaar{background:var(--petrol)}
 summary{cursor:pointer;color:var(--blauw)}
 
 @media (max-width:900px){.vier{grid-template-columns:1fr 1fr}}
@@ -72,7 +74,7 @@ summary{cursor:pointer;color:var(--blauw)}
 
 
 </g><circle class="p p1" cx="842.0" cy="212.1" r="86.1"/><circle class="p p2" cx="1989.0" cy="212.1" r="86.1"/></svg></a>
-  <a class="vitall" href="mailto:beheer@vitall.nu" title="VitAll IT"><img src="vitall-it-logo.png" alt="VitAll IT"></a>
+  <span class="vitall"><img src="vitall-it-logo.png" alt="VitAll IT"></span>
 </div></header>
 
 <main>
@@ -109,8 +111,15 @@ summary{cursor:pointer;color:var(--blauw)}
 </main>
 
 <footer class="voet"><div class="raster">
-  <span>&copy; 2026 VitAll IT · <a href="mailto:beheer@vitall.nu">CONTACTADRES</a> · <a href="https://github.com/vitall-it/BitFit">GitHub</a></span>
-  <details><summary>BitFit verwijderen?</summary>Verwijder de map <code>BitFit</code> in je gebruikersmap, de snelkoppelingen en in Taakplanner de taak "BitFit - software bijwerken (wekelijks)".</details>
+  <span>&copy; 2026 VitAll IT · <a href="mailto:CONTACTADRES">CONTACTADRES</a> · <a href="https://github.com/vitall-it/BitFit">GitHub</a></span>
+  <details><summary>BitFit verwijderen?</summary>
+    <ol class="weg">
+      <li><button class="pad" type="button" data-pad="%USERPROFILE%\BitFit">Kopieer de map van BitFit</button>, druk op <kbd>Windows</kbd>+<kbd>E</kbd>, plak in de adresbalk (<kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Enter</kbd>) en verwijder de map.</li>
+      <li>Verwijder de snelkoppeling BitFit op het bureaublad en in het Startmenu.</li>
+      <li>Open Taakplanner en verwijder de taak "BitFit - software bijwerken (wekelijks)".</li>
+    </ol>
+    <span class="klein">Een website mag geen mappen op je pc openen; daarom kopieer je het adres.</span>
+  </details>
 </div></footer>
 
 <script>
@@ -132,6 +141,13 @@ summary{cursor:pointer;color:var(--blauw)}
   }
   knop.addEventListener('click', function () {
     if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(regel).then(gelukt, oud); } else { oud(); }
+  });
+  document.querySelectorAll('.pad').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = b.getAttribute('data-pad');
+      var klaar = function () { var o = b.textContent; b.textContent = 'Gekopieerd!'; b.classList.add('klaar'); setTimeout(function () { b.textContent = o; b.classList.remove('klaar'); }, 4000); };
+      if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(p).then(klaar, function () { prompt('Kopieer (Ctrl+C):', p); }); } else { prompt('Kopieer (Ctrl+C):', p); }
+    });
   });
   if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) { document.getElementById('telefoon').style.display = 'block'; }
 })();

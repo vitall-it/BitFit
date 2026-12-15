@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.29 (15-12-2026) - VitAll IT
+    BitFit 2.30 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.29'
+$script:versie = '2.30'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -3871,6 +3871,18 @@ $script:blokUpdate = {
     return [pscustomobject]@{ Status = 'klaar'; Versie = $nieuw; Pad = $pad; Datum = [string]$info.datum }
 }
 
+# Een fris belletje uit de geluiden die in Windows zelf zitten (C:\Windows\Media). Windows heeft
+# geen eigen 'Windows Update'-geluid; dit is de meest heldere bel die er standaard bij zit.
+function Invoke-UpdateBel {
+    foreach ($n in @('Windows Notify Calendar.wav', 'Windows Notify Messaging.wav', 'Windows Notify System Generic.wav', 'chimes.wav')) {
+        $p = Join-Path $env:windir "Media\$n"
+        if (Test-Path -LiteralPath $p) {
+            try { (New-Object System.Media.SoundPlayer $p).Play(); return } catch { }
+        }
+    }
+    try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
+}
+
 function Test-UpdateMogelijk {
     return ($script:updateSleutel -and $script:updateSleutel -notlike '__*' -and $PSCommandPath -and -not $script:geenUpdate)
 }
@@ -3935,7 +3947,7 @@ function Test-UpdateZoeken {
                 Install-BitFitUpdate $res
                 $script:updateGeplaatst = $res.Versie
                 $script:updateLink.Text = "BitFit $($res.Versie) beschikbaar`r`nHerstart BitFit"
-                try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
+                Invoke-UpdateBel
                 if (-not $script:updateLink.Visible) {
                     $script:updateLink.Visible = $true
                     $script:zijOnder.Height += $script:updateLink.Height
