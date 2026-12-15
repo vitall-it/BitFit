@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.27 (15-12-2026) - VitAll IT
+    BitFit 2.28 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.27'
+$script:versie = '2.28'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1167,6 +1167,86 @@ $script:modVerwijderen.Na = {
     param($taken)
     Set-Status 'Lijst met software opnieuw inlezen...'
     Start-SoftwareScan
+}
+
+# ================================================================== softwarelijst bewaren en terugzetten
+# winget export/import: een lijst van de programma's die winget kent, om ze na een nieuwe installatie
+# van Windows in een keer terug te zetten. Daarnaast een leesbare lijst van alle programma's, ook die
+# winget niet kent (die moet je dan zelf installeren).
+function Save-Softwarelijst {
+    $wg = Get-WingetPad
+    if (-not $wg) { Show-Melding 'winget is niet gevonden op deze pc; de lijst kan niet worden gemaakt.' 'Warning'; return }
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Title = 'Softwarelijst bewaren'
+    $dlg.Filter = 'Softwarelijst (*.json)|*.json'
+    $dlg.InitialDirectory = $script:werkMap
+    $dlg.FileName = 'Softwarelijst {0} {1:yyyy-MM-dd}.json' -f $env:COMPUTERNAME, (Get-Date)
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $pad = $dlg.FileName
+    Set-Bezig $true
+    try {
+        Set-Status 'Softwarelijst maken met winget...'
+        $code = Invoke-OpAchtergrond -MaxMinuten 5 -Argumenten @($wg, $pad) -Blok {
+            $p = Start-Process -FilePath $args[0] -ArgumentList "export -o `"$($args[1])`" --accept-source-agreements --disable-interactivity" -WindowStyle Hidden -PassThru -Wait
+            $p.ExitCode
+        }
+        if (-not (Test-Path -LiteralPath $pad)) { throw "winget heeft geen lijst gemaakt (code $(@($code)[0]))." }
+        $aantal = 0
+        try { $j = Get-Content -LiteralPath $pad -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($b in @($j.Sources)) { $aantal += @($b.Packages).Count } } catch { }
+        # Leesbare lijst van alles wat er staat
+        $txt = [IO.Path]::ChangeExtension($pad, '.txt')
+        $alles = @($script:modVerwijderen.Taken | Where-Object { $_.Data } | Sort-Object Titel)
+        $regels = @("Software op $env:COMPUTERNAME, $('{0:dd-MM-yyyy HH:mm}' -f (Get-Date))", "Gemaakt met BitFit $script:versie van VitAll IT.", '',
+            "Met BitFit (Software verwijderen > Softwarelijst > Software terugzetten) zet je de $aantal programma's uit het .json-bestand in een keer terug.",
+            'Programma''s die winget niet kent, staan hieronder wel maar moet je zelf opnieuw installeren.', '')
+        foreach ($t in $alles) { $regels += ('{0}  |  {1}  |  {2}' -f $t.Titel, [string]$t.Data.Versie, [string]$t.Data.Uitgever) }
+        [IO.File]::WriteAllLines($txt, $regels, (New-Object System.Text.UTF8Encoding $true))
+        Write-Log "Softwarelijst bewaard: $pad ($aantal via winget, $($alles.Count) in totaal)."
+        Show-Melding ("Bewaard:`r`n{0}`r`n`r`nwinget kan hiermee {1} programma's terugzetten. In de leesbare lijst ernaast (.txt) staan alle {2} programma's, ook die je zelf opnieuw moet installeren.`r`n`r`nZet beide bestanden buiten deze pc (NAS, USB-stick of OneDrive): bij een nieuwe installatie van Windows is de map Documenten anders leeg." -f $pad, $aantal, $alles.Count)
+        Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $pad)
+    } catch {
+        Show-Melding "De softwarelijst kon niet worden gemaakt: $($_.Exception.Message)" 'Warning'
+    } finally { Set-Bezig $false }
+}
+
+function Restore-Softwarelijst {
+    $wg = Get-WingetPad
+    if (-not $wg) { Show-Melding 'winget is niet gevonden op deze pc; terugzetten kan niet.' 'Warning'; return }
+    if ($script:bezig) { Show-Melding 'BitFit is nog bezig. Probeer het zo meteen opnieuw.'; return }
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'Softwarelijst kiezen'
+    $dlg.Filter = 'Softwarelijst (*.json)|*.json'
+    $dlg.InitialDirectory = $script:werkMap
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $pad = $dlg.FileName
+    $namen = @()
+    try { $j = Get-Content -LiteralPath $pad -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($b in @($j.Sources)) { $namen += @($b.Packages | ForEach-Object { [string]$_.PackageIdentifier }) } } catch { }
+    if (-not $namen.Count) { Show-Melding 'In dit bestand staan geen programma''s die winget kan terugzetten.' 'Warning'; return }
+    if (-not (Show-Vraag ("In de lijst staan {0} programma's. winget installeert wat nog ontbreekt; wat er al staat, slaat het over.`r`n`r`nDit kan lang duren (tien minuten tot een uur). Sommige programma's kunnen een venster of vraag tonen.`r`n`r`nStarten?" -f $namen.Count))) { return }
+    $uitBestand = Join-Path $env:TEMP ('bitfit-import-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
+    Set-Bezig $true
+    try {
+        Write-Log "Software terugzetten uit $pad ($($namen.Count) programma's)."
+        $p = Start-Process -FilePath $wg -ArgumentList "import -i `"$pad`" --ignore-unavailable --accept-package-agreements --accept-source-agreements --disable-interactivity" -WindowStyle Hidden -PassThru -RedirectStandardOutput $uitBestand
+        [void]$p.Handle
+        $volgende = Get-Date
+        while (-not $p.HasExited) {
+            Wait-Even 0.3
+            if ((Get-Date) -ge $volgende -and (Test-Path -LiteralPath $uitBestand)) {
+                $volgende = (Get-Date).AddSeconds(1)
+                try { $l = @(Get-Content -LiteralPath $uitBestand -Tail 5 -Encoding UTF8 -ErrorAction Stop | ForEach-Object { Get-SchoneRegel $_ } | Where-Object { $_ }); if ($l.Count) { Set-Status "Terugzetten: $($l[-1])" } } catch { }
+            }
+        }
+        $uit = @(Get-Content -LiteralPath $uitBestand -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { Get-SchoneRegel $_ } | Where-Object { $_ })
+        foreach ($r in $uit) { Write-Log "    $r" }
+        Remove-Item -LiteralPath $uitBestand -Force -ErrorAction SilentlyContinue
+        Show-Melding ("Klaar (winget-code {0}).`r`n`r`nIn het logboek staat per programma wat er gebeurd is. Programma's die winget niet kent, staan in de leesbare lijst (.txt) naast het .json-bestand; die installeer je zelf." -f $p.ExitCode)
+    } catch {
+        Show-Melding "Terugzetten lukte niet: $($_.Exception.Message)" 'Warning'
+    } finally {
+        Set-Bezig $false
+        Start-SoftwareScan
+    }
 }
 
 # ================================================================== onderdeel 3: Windows versnellen
@@ -3455,6 +3535,14 @@ function New-Herstelpunt {
     try {
         $r = Invoke-OpAchtergrond -MaxMinuten 10 -Stopbaar -Blok {
             param($omschr)
+            # Er is al een herstelpunt van minder dan 24 uur oud? Dan dat gebruiken in plaats van een nieuw.
+            try {
+                $laatste = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber | Select-Object -Last 1)
+                if ($laatste.Count) {
+                    $t = [Management.ManagementDateTimeConverter]::ToDateTime([string]$laatste[0].CreationTime)
+                    if ($t -gt (Get-Date).AddHours(-24)) { return ('Er is al een herstelpunt van {0:dd-MM HH:mm} ({1}); geen nieuw gemaakt.' -f $t, $laatste[0].Description) }
+                }
+            } catch { }
             try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop } catch { }
             $w = $null
             Checkpoint-Computer -Description $omschr -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
@@ -3527,7 +3615,7 @@ function Start-Uitvoeren([object[]]$Modules) {
             if ($eigen.Count -gt 12) { $regels += "     ... en nog $($eigen.Count - 12)" }
         }
         $vraag = "Dit wordt na elkaar uitgevoerd:`r`n" + ($regels -join "`r`n")
-        if ($script:maakHerstelpunt) { $vraag += "`r`n`r`nEerst wordt een herstelpunt gemaakt." }
+        if ($script:maakHerstelpunt) { $vraag += "`r`n`r`nEerst wordt een herstelpunt gemaakt (als er nog geen is van de afgelopen 24 uur)." }
         if (@($taken | Where-Object { $_.Module -eq $script:modVerwijderen }).Count -and -not $script:stilVerwijderen) {
             $vraag += "`r`n`r`nBij Software verwijderen opent per programma het eigen verwijderprogramma: blijf dus even in de buurt."
         }
@@ -4255,20 +4343,50 @@ $script:netTijd = Get-Date
 $script:rsInfo = $null
 $script:infoTaak = $null
 $script:blokInfo = {
-    $hw = Get-HardwareInfo
+    # Hardware verandert zelden: alleen lezen als er geen recente opgeslagen versie is (of op verzoek)
+    $hw = $(if ($args[3]) { $null } else { Get-HardwareInfo })
+    $live = $null
+    try {
+        $di = New-Object IO.DriveInfo $env:SystemDrive
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        $live = [pscustomobject]@{ Vrij = (Format-Grootte $di.AvailableFreeSpace); Dagen = [Math]::Floor(((Get-Date) - $boot).TotalDays) }
+    } catch { }
     $taak = Update-WekelijkseTaak
     $taakAan = $null
     try { $taakAan = ([string](Get-ScheduledTask -TaskName 'BitFit - software bijwerken (wekelijks)' -ErrorAction Stop).State -ne 'Disabled') } catch { }
     $pcCpu = $null; $pcSchijf = $null
     try { $pcCpu = New-Object System.Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$pcCpu.NextValue() } catch { $pcCpu = $null }
     try { $pcSchijf = New-Object System.Diagnostics.PerformanceCounter('PhysicalDisk', '% Idle Time', '_Total'); [void]$pcSchijf.NextValue() } catch { $pcSchijf = $null }
-    [pscustomobject]@{ Hw = $hw; Taak = $taak; TaakAan = $taakAan; PcCpu = $pcCpu; PcSchijf = $pcSchijf }
+    [pscustomobject]@{ Hw = $hw; Live = $live; Taak = $taak; TaakAan = $taakAan; PcCpu = $pcCpu; PcSchijf = $pcSchijf }
 }
-function Start-Info {
+# Opgeslagen hardware-info (hoogstens 7 dagen oud) meteen tonen, met de vrije ruimte en de tijd
+# sinds het opstarten van nu
+function Get-HwCache {
+    try {
+        $c = @($script:instellingen['HwCache'])
+        $d = [datetime]::Parse([string]$script:instellingen['HwDatum'], [Globalization.CultureInfo]::InvariantCulture)
+        if ($c.Count -eq 3 -and $c[0] -and $d -gt (Get-Date).AddDays(-7)) { return $c }
+    } catch { }
+    return $null
+}
+function Set-HwLabels([string[]]$Regels, $Live) {
+    $r = @($Regels)
+    if ($Live -and $r.Count -eq 3) {
+        $r[1] = [regex]::Replace([string]$r[1], '(\S+:) [^·]*? vrij$', ('$1 ' + $Live.Vrij + ' vrij'))
+        $r[2] = [regex]::Replace([string]$r[2], 'aan sinds \d+ dag\(en\)', ('aan sinds ' + $Live.Dagen + ' dag(en)'))
+    }
+    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].Text = [string]$r[$i] }
+    $script:hwInfo = $r
+}
+function Start-Info([switch]$Vers) {
+    if ($script:infoTaak) { return }
+    $cache = $(if ($Vers) { $null } else { Get-HwCache })
+    if ($cache) { Set-HwLabels $cache $null }
+    elseif ($Vers) { $script:hwLabels[0].Text = 'Hardware opnieuw bekijken...' }
     $script:rsInfo = New-Werkruimte
     $code = "`$script:map = `$args[0]; `$script:psExe = `$args[1]; `$script:logBestand = `$args[2]`n" +
         (Get-FunctieCode @('Get-HardwareInfo', 'Format-Grootte', 'Update-WekelijkseTaak', 'Write-Log')) + "`n" + $script:blokInfo.ToString()
-    $script:infoTaak = Start-InWerkruimte $script:rsInfo ([scriptblock]::Create($code)) @($script:map, $script:psExe, $script:logBestand)
+    $script:infoTaak = Start-InWerkruimte $script:rsInfo ([scriptblock]::Create($code)) @($script:map, $script:psExe, $script:logBestand, [bool]$cache)
 }
 
 function Test-Info {
@@ -4277,7 +4395,14 @@ function Test-Info {
     $script:infoTaak = $null
     $info = $(if ($r.Uit.Count) { $r.Uit[0] } else { $null })
     if ($info) {
-        for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].Text = [string]$info.Hw[$i] }
+        if ($info.Hw -and $info.Hw[1]) {
+            Set-HwLabels @($info.Hw) $null
+            $script:instellingen['HwCache'] = @($info.Hw); $script:instellingen['HwDatum'] = (Get-Date).ToString('s'); Save-Instellingen
+            Write-Log "Hardware: $($info.Hw -join ' | ')"
+        } else {
+            $c = Get-HwCache
+            if ($c) { Set-HwLabels $c $info.Live }
+        }
         $script:taakTekst = [string]$info.Taak
         if ($null -ne $info.TaakAan) {
             $script:weekVinkLaden = $true
@@ -4287,10 +4412,8 @@ function Test-Info {
         } else {
             $script:tipsZij.SetToolTip($script:weekVink, "De geplande taak kon niet worden gelezen of aangemaakt: $($script:taakTekst)")
         }
-        $script:hwInfo = @($info.Hw)
         $script:pcCpu = $info.PcCpu
         $script:pcSchijf = $info.PcSchijf
-        Write-Log "Hardware: $($info.Hw -join ' | ')"
         $bw = $script:modBijwerken
         if ($bw.Gescand -and $bw.Info -notlike '*Wekelijks*') { $bw.Info = "$($bw.Info) $($script:taakTekst)"; if (-not $bw.Scannen) { $bw.InfoLabel.Text = $bw.Info } }
     } else {
@@ -4401,7 +4524,7 @@ $versieLabel.BringToFront()
 $zijOnder.Controls.Add($versieRij)
 
 $alleenBestaand = New-Object System.Windows.Forms.Label
-$alleenBestaand.Text = 'Onderhoud met wat Windows zelf al heeft: winget, Store en Windows Update. Geen extra software die je pc vertraagt.'
+$alleenBestaand.Text = 'BitFit onderhoudt je pc met wat Windows al heeft: winget, Store en Windows Update. Zonder extra software.'
 $alleenBestaand.Dock = 'Top'
 $alleenBestaand.Height = 64
 $alleenBestaand.ForeColor = $script:kMint
@@ -4412,7 +4535,7 @@ $script:tipsZij.SetToolTip($alleenBestaand, "BitFit is onderhoud voor je pc: bij
 
 # Wekelijks vanzelf bijwerken (geplande taak, standaard aan)
 $script:weekVink = New-Object System.Windows.Forms.CheckBox
-$script:weekVink.Text = 'Elke zondag 12:00 software bijwerken'
+$script:weekVink.Text = 'Elke zondag 12:00 automatisch software bijwerken'
 $script:weekVink.Dock = 'Top'
 $script:weekVink.Height = 40
 $script:weekVink.CheckAlign = 'TopLeft'
@@ -4934,9 +5057,15 @@ $zoekVak.Margin = New-Object System.Windows.Forms.Padding(0, 3, 14, 0)
 $zoekVak.add_TextChanged({ param($afz, $e) $script:zoekTekst = $afz.Text.Trim(); Update-ModuleLijst $script:modVerwijderen })
 $vinkStore = New-Vinkje 'Store-apps tonen' $true { param($afz, $e) $script:toonStore = $afz.Checked; Update-ModuleLijst $script:modVerwijderen }
 $vinkStore.Margin = New-Object System.Windows.Forms.Padding(0, 6, 14, 0)
+$script:lijstMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$script:lijstMenu.Font = $script:fNormaal
+[void]$script:lijstMenu.Items.Add('Softwarelijst bewaren (voor een nieuwe Windows)...', $null, { Invoke-Veilig { Save-Softwarelijst } })
+[void]$script:lijstMenu.Items.Add('Software terugzetten uit een lijst...', $null, { Invoke-Veilig { Restore-Softwarelijst } })
+$script:lijstKnop = New-Knop ('Softwarelijst ' + [char]0x25BE) { $script:lijstMenu.Show($script:lijstKnop, (New-Object System.Drawing.Point(0, $script:lijstKnop.Height))) }
 New-ModulePaneel $script:modVerwijderen @(
     $lblZoek, $zoekVak, $vinkStore,
-    (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVerwijderen.Taken) { Set-Gekozen $t $false }; Update-Tellers })
+    (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVerwijderen.Taken) { Set-Gekozen $t $false }; Update-Tellers }),
+    $script:lijstKnop
 ) @(
     (New-Vinkje 'Stil verwijderen waar mogelijk (zonder vragen van het verwijderprogramma)' $false { param($afz, $e) $script:stilVerwijderen = $afz.Checked })
 ) { Start-SoftwareScan } 'Lijst opnieuw inlezen'
@@ -4965,7 +5094,8 @@ New-ModulePaneel $script:modVersnellen @(
 # --- 4. Hardware upgraden (alleen advies: geen vinkjes, niets uit te voeren)
 New-ModulePaneel $script:modHardware @(
     (New-Knop 'Schijven meten' { Invoke-Veilig { & $script:openOpslagMeten $null } }),
-    (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' })
+    (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' }),
+    (New-Knop 'Hardware-info vernieuwen' { Invoke-Veilig { Start-Info -Vers } })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
 $script:modHardware.Lv.CheckBoxes = $false
 # Klik op de kolomkop Snelheidswinst: sorteren op winst (nogmaals klikken = omdraaien). Klik op Wat: standaardvolgorde.
