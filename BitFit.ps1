@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.24 (15-12-2026) - VitAll IT
+    BitFit 2.25 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.24'
+$script:versie = '2.25'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -2804,7 +2804,7 @@ function Test-ZoekenUpdates {
         $extra = $(if ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. winget installeert dan de nieuwste versie eroverheen; dat kan geen kwaad. Vink uit als je dat niet wilt." } else { '' })
         New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
             -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken.$extra" `
-            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Onbekend = [bool]$p.Onbekend } -Gekozen $true
+            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Nu = $p.Nu; Onbekend = [bool]$p.Onbekend } -Gekozen $true
     }
 
     # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. De regels staan er
@@ -2959,19 +2959,56 @@ $script:actWinget = {
         }
     }
     $code = $p.ExitCode
+    $uitvoer = @()
     if (Test-Path -LiteralPath $uitBestand) {
         foreach ($r in Get-Content -LiteralPath $uitBestand -Encoding UTF8 -ErrorAction SilentlyContinue) {
             $s = Get-SchoneRegel $r
-            if ($s) { Write-Log "    $s" }
+            if ($s) { Write-Log "    $s"; $uitvoer += $s }
         }
         Remove-Item -LiteralPath $uitBestand -Force -ErrorAction SilentlyContinue
     }
-    if ($code -eq 0) {
-        if ($d.Alles) { return 'winget is klaar.' }
-        return "Bijgewerkt naar $($d.Nieuw)."
-    }
     if ($code -eq -1978335189) { return 'Geen update meer nodig.' }
-    throw ('winget gaf foutcode 0x{0:X8}' -f $code)
+    if ($code -ne 0) {
+        # Begrijpelijke uitleg bij de meest voorkomende foutcodes van winget
+        $hex = '0x{0:X8}' -f $code
+        $uitleg = switch ($hex) {
+            '0x8A150006' { 'Het installatieprogramma van het programma zelf gaf een fout. Meestal draait het programma nog (kijk ook rechtsonder bij de klok); sluit het en probeer opnieuw.' }
+            '0x8A150101' { 'Het programma draait nog. Sluit het (kijk ook rechtsonder bij de klok) en probeer opnieuw.' }
+            '0x8A150103' { 'Een bestand van het programma is in gebruik. Sluit het programma en probeer opnieuw.' }
+            '0x8A150102' { 'Er loopt al een andere installatie. Probeer het later opnieuw.' }
+            '0x8A150105' { 'De schijf is vol.' }
+            '0x8A150107' { 'Geen internetverbinding tijdens het downloaden.' }
+            '0x8A150109' { 'Gelukt, maar Windows moet opnieuw opstarten om het af te maken.' }
+            '0x8A15010A' { 'Windows moet eerst opnieuw opstarten; probeer het daarna opnieuw.' }
+            '0x8A150011' { 'Het gedownloade bestand klopt niet met wat winget verwacht (controlegetal). Meestal is de maker net een nieuwe versie aan het uitbrengen; probeer het later opnieuw.' }
+            default { '' }
+        }
+        $reden = @($uitvoer | Where-Object { $_ -match 'exit code|afsluitcode|failed|mislukt|error|fout' } | Select-Object -Last 1)
+        $tekst = "winget gaf foutcode $hex."
+        if ($uitleg) { $tekst += " $uitleg" }
+        if ($reden.Count) { $tekst += " (winget: $($reden[0]))" }
+        throw $tekst
+    }
+    if ($d.Alles) { return 'winget is klaar.' }
+
+    # Controleren of de versie echt veranderd is: sommige installatieprogramma's melden succes,
+    # maar zetten de nieuwe versie naast de oude of veranderen niets.
+    try {
+        $na = Invoke-OpAchtergrond -MaxMinuten 2 -Argumenten @($d.Id) -Blok {
+            Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+            $x = @(Get-WinGetPackage -Id $args[0] -MatchOption Equals -ErrorAction Stop | Select-Object -First 1)
+            if ($x.Count) { [string]$x[0].InstalledVersion } else { '' }
+        }
+        $na = [string](@($na)[0])
+        if ($na -and $d.Nu -and $d.Nu -ne 'onbekend' -and $na -eq $d.Nu) {
+            throw "winget meldde dat het gelukt is, maar er staat nog steeds versie $na. Het installatieprogramma heeft de oude versie niet vervangen; soms zet het de nieuwe ernaast. Kijk bij Software verwijderen of het programma twee keer in de lijst staat, en verwijder dan de oude versie."
+        }
+        if ($na) { return "Bijgewerkt naar $na." }
+    } catch {
+        if ($_.Exception.Message -like 'winget meldde*') { throw }
+        Write-Log "    Versie na het bijwerken niet te controleren: $($_.Exception.Message)"
+    }
+    return "Bijgewerkt naar $($d.Nieuw)."
 }
 
 # Wanneer is iets voor het laatst gedaan? (of $null)
@@ -3014,7 +3051,9 @@ $script:blokStore = {
     foreach ($asm in @('Windows.ApplicationModel.Store.Preview', 'Windows.ApplicationModel', 'Windows.Foundation.UniversalApiContract')) {
         try { $type = [Type]::GetType("Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager, $asm, ContentType=WindowsRuntime"); if ($type) { break } } catch { }
     }
-    if (-not $type) { throw 'De Store-koppeling van Windows is niet beschikbaar.' }
+    $log = New-Object System.Collections.Generic.List[string]
+    if (-not $type) { throw 'De Store-koppeling van Windows is niet beschikbaar (type niet gevonden).' }
+    $log.Add("Store-koppeling geladen uit $($type.Assembly.GetName().Name).")
     $alsTaak = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
         $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
     function Wacht($Op, [Type]$Soort, [int]$Sec) {
@@ -3026,13 +3065,17 @@ $script:blokStore = {
     $lijstType = [Type]::GetType('System.Collections.Generic.IReadOnlyList`1').MakeGenericType($itemType)
     $mgr = [Activator]::CreateInstance($type)
     $items = @(Wacht ($mgr.SearchForAllUpdatesAsync()) $lijstType 180)
-    if (-not $items.Count) { return 'Geen updates in de Store.' }
+    $log.Add("Store meldt $($items.Count) update(s): " + ((@($items | ForEach-Object { "$($_.PackageFamilyName) [$($_.GetCurrentStatus().InstallState)]" })) -join '; '))
+    if (-not $items.Count) { return [pscustomobject]@{ Tekst = 'Geen updates gevonden door de Store.'; Log = $log.ToArray() } }
     # Updates die nog niet lopen, zelf starten
     foreach ($i in $items) {
         try {
             $st = [string]$i.GetCurrentStatus().InstallState
-            if ($st -in 'Paused', 'ReadyToDownload', 'Canceled') { [void](Wacht ($mgr.UpdateAppByPackageFamilyNameAsync($i.PackageFamilyName, '', $false)) $itemType 60) }
-        } catch { }
+            if ($st -in 'Paused', 'ReadyToDownload', 'Canceled', 'Pending') {
+                [void](Wacht ($mgr.UpdateAppByPackageFamilyNameAsync($i.PackageFamilyName, '', $false)) $itemType 60)
+                $log.Add("Gestart: $($i.PackageFamilyName) (was $st)")
+            }
+        } catch { $log.Add("Starten van $($i.PackageFamilyName) lukte niet: $($_.Exception.Message)") }
     }
     # Wachten tot alles klaar is: hoogstens 20 minuten, en niet langer dan 3 minuten zonder voortgang
     $eind = (Get-Date).AddMinutes(20)
@@ -3060,7 +3103,8 @@ $script:blokStore = {
     if ($ok.Count) { $r += ': ' + ($ok -join ', ') }
     if ($fout.Count) { $r += ". Mislukt: $($fout -join ', ')" }
     if ($nog.Count) { $r += ". Nog bezig (de Store maakt het af): $($nog -join ', ')" }
-    return "$r."
+    $log.Add('Eindstand: ' + ((@($items | ForEach-Object { $s = $_.GetCurrentStatus(); "$($_.PackageFamilyName) [$($s.InstallState) $([int]$s.PercentComplete)% $($s.ErrorCode)]" })) -join '; '))
+    return [pscustomobject]@{ Tekst = "$r."; Log = $log.ToArray() }
 }
 
 $script:actStore = {
@@ -3068,7 +3112,12 @@ $script:actStore = {
     Set-Status 'De Store zoekt en installeert updates. Dat kan een paar minuten duren...'
     $res = $null
     try {
-        $res = Invoke-OpAchtergrond -MaxMinuten 25 -Blok $script:blokStore
+        $uit = @(Invoke-OpAchtergrond -MaxMinuten 25 -Blok $script:blokStore)
+        $obj = @($uit | Where-Object { $_ -and $_.PSObject.Properties['Tekst'] } | Select-Object -Last 1)
+        if ($obj.Count) {
+            foreach ($regel in @($obj[0].Log)) { Write-Log "    Store: $regel" }
+            $res = $obj[0].Tekst
+        } else { $res = ($uit -join ' ') }
     } catch {
         Write-Log "Store-apps via de Store-koppeling: $($_.Exception.Message). Terugvallen op verzoek aan de Store."
         Invoke-OpAchtergrond -MaxMinuten 10 -Blok {
