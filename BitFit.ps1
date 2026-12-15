@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.34 (15-12-2026) - VitAll IT
+    BitFit 2.35 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.34'
+$script:versie = '2.35'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1649,7 +1649,6 @@ function Get-SchijfSoort([string]$Letter) {
 }
 
 # --- opslag meten met WinSAT (zit in Windows)
-$script:laatsteMeting = ''
 $script:openOpslagMeten = {
     param($d)
     $winsat = Join-Path $env:windir 'System32\winsat.exe'
@@ -1660,12 +1659,12 @@ $script:openOpslagMeten = {
     $M = $script:modHardware
     $script:scanModule = $M
     Set-Bezig $true
-    $regels = @()
+    $regels = @(); $metingen = @()
     try {
         foreach ($s in $schijven) {
             $letter = $s.Name.Substring(0, 1)
             $soort = Get-SchijfSoort $letter
-            $uit = @(); $lees = $null
+            $uit = @(); $lees = $null; $waarden = @{}
             foreach ($test in @(@('lezen', '-seq -read'), @('schrijven', '-seq -write'), @('willekeurig lezen', '-ran -read'))) {
                 Set-Status ("Opslag meten: {0} {1}..." -f $s.Name, $test[0])
                 $bestand = Join-Path $env:TEMP ('bitfit-winsat-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 6)))
@@ -1683,6 +1682,7 @@ $script:openOpslagMeten = {
                     if ($m.Count) {
                         $getal = [double]($m[$m.Count - 1].Groups[1].Value -replace ',', '.')
                         $waarde = '{0:N0}' -f $getal
+                        $waarden[$test[1]] = $getal
                         if ($test[1] -eq '-seq -read') { $lees = $getal }
                     }
                 } catch { } finally { Remove-Item -LiteralPath $bestand -Force -ErrorAction SilentlyContinue }
@@ -1694,27 +1694,59 @@ $script:openOpslagMeten = {
             $regel = ('{0} {1}, {2}: {3}' -f $s.Name.TrimEnd('\'), $soort, (Format-Grootte $s.TotalSize), ($uit -join ', '))
             if ($traag) { $regels += ('{0} {1}   << TRAAG voor een {2} (normaal minstens {3} MB/s lezen)' -f [char]0x26A0, $regel, $soort, $ondergrens) }
             else { $regels += "- $regel" }
+            $metingen += [pscustomobject]@{ Letter = $letter; Soort = $soort; Grootte = [double]$s.TotalSize; Lezen = $waarden['-seq -read']; Schrijven = $waarden['-seq -write']; Willekeurig = $waarden['-ran -read']; Ondergrens = $ondergrens; Traag = $traag }
         }
     } finally {
         $script:scanModule = $null
         Set-Bezig $false
     }
-    $script:laatsteMeting = "`r`n`r`nLaatste meting ({0:dd-MM-yyyy HH:mm}):`r`n{1}" -f (Get-Date), ($regels -join "`r`n")
+    # Vastleggen, zodat de uitslag blijft staan (ook na herstarten van BitFit)
+    $script:instellingen['Schijfmeting'] = @{ Datum = (Get-Date).ToString('s'); Schijven = @($metingen) }
+    Save-Instellingen
     Write-Log ("Opslag gemeten: " + ($regels -join ' | '))
-    foreach ($t in $M.Taken) {
-        if ($t.Titel -like '*Schijven meten:*') {
-            $t.Toelichting = ($t.Toelichting -replace "(?s)`r`n`r`nLaatste meting.*$", '') + $script:laatsteMeting
-            # De regel selecteren, zodat de uitslag (met rood voor trage schijven) meteen in beeld staat
-            if ($t.Item -and $t.Item.ListView) {
-                $t.Item.ListView.SelectedItems.Clear()
-                $t.Item.Selected = $true
-                $t.Item.EnsureVisible()
-            }
-            Show-Details $M $t
+    # Opslagregels en conclusie opnieuw opbouwen met de nieuwe meting, en de kopregel bijwerken
+    if ($script:hwOpslag) {
+        $script:hwAdvies = @(@($script:hwAdvies | Where-Object { $_.Naam -notin 'SSD', 'Trage schijf' }) + @(Add-OpslagRegels $script:hwOpslag))
+        Set-HwConclusie
+        Update-ModuleLijst $M
+        $t = @($M.Taken | Where-Object { $_.Data.Volgorde -eq 52 } | Select-Object -First 1)
+        if ($t.Count -and $t[0].Item -and $t[0].Item.ListView) {
+            $t[0].Item.ListView.SelectedItems.Clear()
+            $t[0].Item.Selected = $true
+            $t[0].Item.EnsureVisible()
+            Show-Details $M $t[0]
         }
     }
+    if ($script:hwRuw) { try { Set-HwLabels $script:hwRuw $null } catch { } }
     if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
-    Show-Melding ("Gemeten:`r`n`r`n{0}`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s." -f ($regels -join "`r`n"))
+}
+
+# Bewaarde schijfmeting (uit instellingen.json), of $null
+function Get-SchijfMeting {
+    try {
+        $m = $script:instellingen['Schijfmeting']
+        if ($m -and $m.Datum -and @($m.Schijven).Count) {
+            return [pscustomobject]@{ Datum = [datetime]::Parse([string]$m.Datum, [Globalization.CultureInfo]::InvariantCulture); Schijven = @($m.Schijven) }
+        }
+    } catch { }
+    return $null
+}
+function Format-MBs($Waarde) { $(if ($null -ne $Waarde -and "$Waarde" -ne '') { '{0:N0} MB/s' -f [double]$Waarde } else { '?' }) }
+
+# Kopregel met schijven: de gemeten leessnelheid erbij zetten ('C: ... (NVMe-SSD, 1 TB, 2.001 MB/s)')
+function Add-MetingAanSchijfregel([string]$Regel) {
+    $m = Get-SchijfMeting
+    if (-not $m -or -not $Regel) { return $Regel }
+    $delen = foreach ($seg in ($Regel -split '  ·  ')) {
+        if ($seg -match '^([A-Z]):') {
+            $d = @($m.Schijven | Where-Object { [string]$_.Letter -eq $Matches[1] } | Select-Object -First 1)
+            if ($d.Count -and $null -ne $d[0].Lezen -and $seg -match '\)$') {
+                $seg = $seg -replace '\)$', (', {0}{1})' -f (Format-MBs $d[0].Lezen), $(if ($d[0].Traag) { ', traag' } else { '' }))
+            }
+        }
+        $seg
+    }
+    return (@($delen) -join '  ·  ')
 }
 
 # --- 'Openen'-knoppen bij adviezen
@@ -1829,6 +1861,117 @@ function Get-FirmwareUpdates {
     }
     try { return [pscustomobject]@{ Ok = $true; Titels = @(Invoke-OpAchtergrond -MaxMinuten 3 -Blok $script:blokZoekFirmware | Where-Object { $_ }) } }
     catch { Write-Log "BIOS zoeken via Windows Update: $($_.Exception.Message)"; return [pscustomobject]@{ Ok = $false; Titels = @() } }
+}
+
+
+# --- Opslag: de SSD-regel (Windows-schijf) en de regel met de gemeten schijfsnelheid.
+# Staat los van de analyse, zodat BitFit ze na het meten meteen kan vernieuwen.
+function Add-OpslagRegels($C) {
+    $H = $script:modHardware
+    foreach ($oud in @($H.Taken | Where-Object { $_.Data.Volgorde -in 50, 52 })) { [void]$H.Taken.Remove($oud) }
+    $uit = @()
+    $sysDisk = $C.SysDisk; $soort = $C.Soort; $sysVrijPct = $C.SysVrijPct; $prijsNoot = $C.PrijsNoot
+    $bus = $(if ($sysDisk) { [string]$sysDisk.BusType } else { '' })
+    $schijfNaam = $(if ($sysDisk) { ([string]$sysDisk.FriendlyName).Trim() } else { 'onbekend' })
+    $sysLetter = $env:SystemDrive.TrimEnd(':')
+    $meting = Get-SchijfMeting
+    $sysM = $(if ($meting) { @($meting.Schijven | Where-Object { [string]$_.Letter -eq $sysLetter } | Select-Object -First 1) } else { @() })
+    $sysM = $(if ($sysM.Count) { $sysM[0] } else { $null })
+    if ($soort -eq 'HDD') {
+        $sImpact = 'Hoog'; $sVerdict = 'Zeer goed'
+        $sTekst = "Windows staat op een draaiende harde schijf ($schijfNaam). Een SSD is meestal de grootste snelheidswinst die er is: opstarten en programma's openen gaan vele malen sneller."
+    } elseif ($soort -eq 'SSD' -and $bus -eq 'NVMe') {
+        if ($sysVrijPct -lt 15) {
+            $sImpact = 'Klein'; $sVerdict = 'Alleen voor ruimte'
+            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam). Een snellere SSD merk je in dagelijks gebruik nauwelijks. Een grotere SSD helpt wel tegen de volle schijf (nu $([Math]::Round($sysVrijPct))% vrij); eerst opruimen is goedkoper."
+        } else {
+            $sImpact = 'Geen'; $sVerdict = 'Niet zinvol'
+            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam) met genoeg vrije ruimte. Een snellere SSD merk je in dagelijks gebruik nauwelijks."
+        }
+    } elseif ($soort -eq 'SSD') {
+        $sImpact = 'Klein'; $sVerdict = 'Matig'
+        $sTekst = "Er zit een SATA-SSD in ($schijfNaam). Een NVMe-SSD is op papier sneller, maar bij opstarten en programma's openen is het verschil klein. Alleen zinvol als de pc een NVMe-slot heeft."
+    } else {
+        $sImpact = 'Klein'; $sVerdict = 'Eerst nagaan'
+        $sTekst = 'BitFit kan het schijftype niet vaststellen. Kijk zelf in Taakbeheer > Prestaties > Schijf 0. Staat daar HDD, dan is een SSD de grootste verbetering.'
+    }
+    if ($sysM) {
+        $sTekst += "`r`n`r`nGemeten op {0:dd-MM-yyyy}: {1}: leest {2}, schrijft {3}, willekeurig lezen {4}." -f $meting.Datum, $sysLetter, (Format-MBs $sysM.Lezen), (Format-MBs $sysM.Schrijven), (Format-MBs $sysM.Willekeurig)
+        if ($sysM.Traag -and $soort -ne 'HDD') {
+            $sImpact = 'Middel'; $sVerdict = 'Vervangen loont'
+            $sTekst += " Dat is traag voor een $($sysM.Soort) (normaal minstens $($sysM.Ondergrens) MB/s). Vaak komt het door een bijna volle of versleten SSD. Ruim eerst op en kijk naar de schijfgezondheid; blijft hij traag, vervang de Windows-schijf dan door een nieuwe NVMe-SSD en zet Windows erover."
+        }
+    }
+    Add-Suggestie -Categorie 'Hardware' -Titel 'Meer opslag: nieuwe of grotere SSD' -Impact $sImpact -Kosten 'ca. € 65-200 (1 TB)' -Verdict $sVerdict -Volgorde 50 -TitelRood:($sysM -and $sysM.Traag) `
+        -Toelichting ("{0}`r`n`r`nWat je merkt: opstarten, programma's openen en bestanden zoeken. Op een pc die al een snelle SSD heeft, verandert er weinig.`r`n`r`nKosten: een 1 TB NVMe-SSD kost ongeveer € 65 tot € 200, plus eventueel montage en het overzetten van Windows. {1}" -f $sTekst, $prijsNoot) `
+        -Openen $(if ($sImpact -ne 'Geen') { $script:openInstelling } else { $script:openTaakbeheer }) `
+        -Data $(if ($sImpact -ne 'Geen') { @{ Uri = (Get-YoutubeLink $C.Video) } } else { $null }) `
+        -OpenenTekst $(if ($sImpact -ne 'Geen') { 'Uitlegvideo (YouTube)' } else { 'Taakbeheer openen' })
+    $uit += @{ Naam = 'SSD'; Impact = $sImpact; Verdict = $sVerdict }
+
+    # Schijfsnelheid: nog niet gemeten, of de bewaarde uitslag met advies
+    $uitleg = "BitFit meet met WinSAT, een hulpmiddel dat in Windows zit, hoe snel elke interne schijf leest en schrijft. Duurt ongeveer een halve minuut per schijf; sluit zware programma's voor een eerlijke meting. De uitslag blijft bewaard.`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s."
+    if (-not $meting) {
+        Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Schijfsnelheid: nog niet gemeten (dubbelklik om te meten)' -Impact 'Geen' -Kosten '' -Verdict 'Nog niet gemeten' -Volgorde 52 `
+            -Toelichting "De snelheid van de schijven is nog niet gemeten. Dubbelklik op deze regel of klik op Schijven meten.`r`n`r`n$uitleg" `
+            -Openen $script:openOpslagMeten -OpenenTekst 'Schijven meten'
+        return $uit
+    }
+    $regels = @(); $kort = @(); $andereTraag = @(); $andereHdd = @()
+    foreach ($d in @($meting.Schijven | Sort-Object { [string]$_.Letter -ne $sysLetter }, Letter)) {
+        $l = [string]$d.Letter
+        $kort += "${l}: $(Format-MBs $d.Lezen)"
+        $r = "${l}: $($d.Soort), $(Format-Grootte ([double]$d.Grootte)): lezen $(Format-MBs $d.Lezen), schrijven $(Format-MBs $d.Schrijven), willekeurig lezen $(Format-MBs $d.Willekeurig)" + $(if ($l -eq $sysLetter) { '  (Windows)' } else { '' })
+        if ($d.Traag) { $regels += ('{0} {1}   << TRAAG voor een {2} (normaal minstens {3} MB/s lezen)' -f [char]0x26A0, $r, $d.Soort, $d.Ondergrens) } else { $regels += "- $r" }
+        if ($l -ne $sysLetter -and $d.Traag) { $andereTraag += "${l}:" }
+        elseif ($l -ne $sysLetter -and [string]$d.Soort -eq 'HDD') { $andereHdd += "${l}:" }
+    }
+    $rood = $false; $vImpact = 'Geen'
+    if ($sysM -and ($sysM.Traag -or [string]$sysM.Soort -eq 'HDD')) {
+        $vVerdict = 'Windows-schijf vervangen'; $rood = [bool]$sysM.Traag
+        $advTekst = "De schijf waar Windows op staat ($sysLetter`:) is de traagste schakel. Vervang hem door een NVMe-SSD (of SATA-SSD als er geen NVMe-slot is) en zet Windows erover; zie de regel Meer opslag hierboven."
+    } elseif ($andereTraag.Count) {
+        $vImpact = 'Klein'; $vVerdict = 'Trage schijf vervangen'; $rood = $true
+        $advTekst = "$($andereTraag -join ' en ') is trager dan normaal voor dit soort schijf. Staan daar programma's of spellen op, dan merk je dat: vervang hem door een SSD. Staan er alleen foto's, video's of back-ups op, dan is vervangen niet nodig. Zet in beide gevallen eerst een back-up op de NAS: een schijf die trager wordt, kan ook aan het slijten zijn."
+        $uit += @{ Naam = 'Trage schijf vervangen'; Impact = 'Klein'; Verdict = $vVerdict }
+    } elseif ($andereHdd.Count) {
+        $vVerdict = 'In orde'
+        $advTekst = "$($andereHdd -join ' en ') is een harde schijf met een normale snelheid. Prima voor foto's, video's en back-ups. Programma's en spellen zet je beter op de SSD ($sysLetter`:)."
+    } else {
+        $vVerdict = 'In orde'
+        $advTekst = 'Alle schijven zijn zo snel als je van dit soort schijf mag verwachten.'
+    }
+    Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Schijfsnelheid: {0}" -f ($kort -join ' · ')) -Impact $vImpact -Kosten '' -Verdict $vVerdict -Volgorde 52 -TitelRood:$rood `
+        -Toelichting ("{0}`r`n`r`nGemeten op {1:dd-MM-yyyy HH:mm}:`r`n{2}`r`n`r`n{3}`r`n`r`nOpnieuw meten kan met de knop Opnieuw meten." -f $advTekst, $meting.Datum, ($regels -join "`r`n"), $uitleg) `
+        -Openen $script:openOpslagMeten -OpenenTekst 'Opnieuw meten'
+    return $uit
+}
+
+# Conclusie bovenaan de groep Hardware, uit $script:hwAdvies
+function Set-HwConclusie {
+    $H = $script:modHardware
+    foreach ($oud in @($H.Taken | Where-Object { $_.Data.Volgorde -eq 1 })) { [void]$H.Taken.Remove($oud) }
+    $advies = @($script:hwAdvies)
+    $merkModel = $script:hwMerkModel
+    $rangImpact = @{ 'Hoog' = 3; 'Middel' = 2; 'Klein' = 1; 'Geen' = 0 }
+    $volg = @($advies | Sort-Object @{ Expression = { $rangImpact[$_.Impact] }; Descending = $true }, @{ Expression = { if ($_.Leeg) { 0 } else { 1 } } })
+    $regels = @(); $n = 0
+    foreach ($a in $volg) { $n++; $regels += ('{0}. {1}: snelheidswinst {2}, kosten-baten {3}' -f $n, $a.Naam, $a.Impact.ToLower(), $a.Verdict.ToLower()) }
+    $beste = $volg[0]
+    if ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen' -and $beste.Koop) {
+        $zin = "De beste investering voor de snelheid is meer geheugen: $($beste.Koop)."
+    } elseif ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen') {
+        $zin = 'Voor de snelheid levert meer geheugen het meeste op, maar alleen als het uit te breiden is. Kan dat niet, dan maakt geen enkele upgrade deze pc merkbaar sneller.'
+    } elseif ($rangImpact[$beste.Impact] -ge 2) {
+        $zin = "De beste investering voor de snelheid is: $($beste.Naam.ToLower())."
+    } else {
+        $zin = 'Geen enkele upgrade maakt deze pc merkbaar sneller. Opruimen en minder opstartprogramma''s (de groepen hieronder) leveren meer op dan nieuwe onderdelen.'
+    }
+    if (@($advies | Where-Object { $_.Leeg }).Count) { $zin += ' De accu is defect: vervangen loont, vooral voor betrouwbaarheid (niet uitvallen zonder stekker, firmware-updates), nauwelijks voor snelheid.' }
+    Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
+        -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
+    $nUp = Get-UpgradeAantal
+    $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 upgrade-advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
 }
 
 # ================================================================== analyse
@@ -2343,33 +2486,12 @@ function Invoke-Analyse {
     }
     $advies += @{ Naam = 'Meer geheugen'; Impact = $gImpact; Verdict = $gVerdict; Koop = $(if ($ga.Totaal) { "$($ga.Koop) (dan $($ga.Totaal) GB)" } else { '' }) }
 
-    # --- 2. SSD
-    $bus = $(if ($sysDisk) { [string]$sysDisk.BusType } else { '' })
-    $schijfNaam = $(if ($sysDisk) { ([string]$sysDisk.FriendlyName).Trim() } else { 'onbekend' })
-    if ($soort -eq 'HDD') {
-        $sImpact = 'Hoog'; $sVerdict = 'Zeer goed'
-        $sTekst = "Windows staat op een draaiende harde schijf ($schijfNaam). Een SSD is meestal de grootste snelheidswinst die er is: opstarten en programma's openen gaan vele malen sneller."
-    } elseif ($soort -eq 'SSD' -and $bus -eq 'NVMe') {
-        if ($sysVrijPct -lt 15) {
-            $sImpact = 'Klein'; $sVerdict = 'Alleen voor ruimte'
-            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam). Een snellere SSD merk je in dagelijks gebruik nauwelijks. Een grotere SSD helpt wel tegen de volle schijf (nu $([Math]::Round($sysVrijPct))% vrij); eerst opruimen is goedkoper."
-        } else {
-            $sImpact = 'Geen'; $sVerdict = 'Niet zinvol'
-            $sTekst = "Er zit al een snelle NVMe-SSD in ($schijfNaam) met genoeg vrije ruimte. Een snellere SSD merk je in dagelijks gebruik nauwelijks."
-        }
-    } elseif ($soort -eq 'SSD') {
-        $sImpact = 'Klein'; $sVerdict = 'Matig'
-        $sTekst = "Er zit een SATA-SSD in ($schijfNaam). Een NVMe-SSD is op papier sneller, maar bij opstarten en programma's openen is het verschil klein. Alleen zinvol als de laptop een NVMe-slot heeft."
-    } else {
-        $sImpact = 'Klein'; $sVerdict = 'Eerst nagaan'
-        $sTekst = 'BitFit kan het schijftype niet vaststellen. Kijk zelf in Taakbeheer > Prestaties > Schijf 0. Staat daar HDD, dan is een SSD de grootste verbetering.'
+    # --- 2. SSD en schijfsnelheid (als functie: na het meten worden deze regels opnieuw opgebouwd)
+    $script:hwOpslag = @{
+        SysDisk = $sysDisk; Soort = $soort; SysVrijPct = $sysVrijPct; Laptop = $isLaptopPc; PrijsNoot = $prijsNoot
+        Video = $(if ($isLaptopPc) { "$(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '') SSD upgrade" } else { 'how to install NVMe SSD desktop and clone Windows' })
     }
-    Add-Suggestie -Categorie 'Hardware' -Titel 'Meer opslag: nieuwe of grotere SSD' -Impact $sImpact -Kosten 'ca. € 65-200 (1 TB)' -Verdict $sVerdict -Volgorde 50 `
-        -Toelichting ("{0}`r`n`r`nWat je merkt: opstarten, programma's openen en bestanden zoeken. Op een pc die al een SSD heeft, verandert er weinig.`r`n`r`nKosten: een 1 TB NVMe-SSD kost ongeveer € 65 tot € 200, plus eventueel montage en het overzetten van Windows. {1}" -f $sTekst, $prijsNoot) `
-        -Openen $(if ($sImpact -ne 'Geen') { $openInstelling } else { $openTaakbeheer }) `
-        -Data $(if ($sImpact -ne 'Geen') { @{ Uri = (Get-YoutubeLink $(if ($isLaptopPc) { "$(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '') SSD upgrade" } else { 'how to install NVMe SSD desktop and clone Windows' })) } } else { $null }) `
-        -OpenenTekst $(if ($sImpact -ne 'Geen') { 'Uitlegvideo (YouTube)' } else { 'Taakbeheer openen' })
-    $advies += @{ Naam = 'SSD'; Impact = $sImpact; Verdict = $sVerdict }
+    $advies += @(Add-OpslagRegels $script:hwOpslag)
 
     # --- Schijfgezondheid (SMART-gegevens die de schijf zelf bijhoudt)
     Set-Status 'Schijfgezondheid lezen...' 90
@@ -2422,7 +2544,7 @@ function Invoke-Analyse {
         $hTekst = 'De schijf meldt geen problemen. Vervangen levert geen snelheid op.'
     }
     Add-Suggestie -Categorie 'Hardware' -Titel $hTitel -Impact $hImpact -Kosten $hKosten -Verdict $hVerdict -Volgorde 51 -TitelRood:($slecht.Count -gt 0) `
-        -Toelichting ("{0}`r`n`r`nWat de schijf zelf bijhoudt (SMART):`r`n{1}`r`n`r`nSlijtage is bij een SSD het deel van de verwachte levensduur dat op is; niet elke schijf geeft dit door. De snelheid meet je met de regel Schijven meten in deze groep." -f $hTekst, ($schijfRegels -join "`r`n"))
+        -Toelichting ("{0}`r`n`r`nWat de schijf zelf bijhoudt (SMART):`r`n{1}`r`n`r`nSlijtage is bij een SSD het deel van de verwachte levensduur dat op is; niet elke schijf geeft dit door. De snelheid staat in de regel Schijfsnelheid hieronder." -f $hTekst, ($schijfRegels -join "`r`n"))
 
     # --- 3. Accu (alleen bij een laptop)
     if ($accu) {
@@ -2482,11 +2604,6 @@ function Invoke-Analyse {
         Add-Suggestie -Categorie 'Hardware' -Titel ("Processor: {0}" -f ([string]$cpu.Name).Trim()) -Impact 'Geen' -Kosten '' -Verdict $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }) -Volgorde 20 `
             -Toelichting ("{0} met {1} logische kernen. Daarmee is de processor voor normaal gebruik niet wat de pc traag maakt.`r`n`r`n{2}" -f ([string]$cpu.Name).Trim(), $kernen, $(if ($isLaptopPc) { 'In een laptop is de processor niet te vervangen.' } else { 'In een desktop kan een andere processor alleen als hij in hetzelfde moederbord past (zelfde voet en BIOS-ondersteuning). Dat loont zelden: geheugen of een SSD geeft voor minder geld meer winst.' }))
     }
-
-    # --- Snelheid van de opslag meten (op verzoek, met het Windows-hulpmiddel WinSAT)
-    Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Schijven meten: snelheid van HDD en SSD (dubbelklik)' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 52 `
-        -Toelichting ("Dubbelklik op deze regel, of klik op de knop Schijven meten rechts naast deze uitleg.`r`n`r`nBitFit meet met WinSAT, een hulpmiddel dat in Windows zit, hoe snel elke interne schijf leest en schrijft. Duurt ongeveer een halve minuut per schijf; sluit zware programma's voor een eerlijke meting.`r`n`r`nTer vergelijking (aaneengesloten lezen): harde schijf 100-200 MB/s, SATA-SSD tot ongeveer 550 MB/s, NVMe-SSD 1.500 tot 7.000 MB/s. Een SSD die veel lager uitkomt, zit vaak bijna vol, is oud of zit in een langzamere aansluiting.{0}" -f $script:laatsteMeting) `
-        -Openen $script:openOpslagMeten -OpenenTekst 'Schijven meten'
 
     # --- Wifi
     $isLaptop = $isLaptopPc
@@ -2590,24 +2707,9 @@ function Invoke-Analyse {
     } catch { }
 
     # --- Conclusie bovenaan de groep
-    $volg = @($advies | Sort-Object @{ Expression = { $rangImpact[$_.Impact] }; Descending = $true }, @{ Expression = { if ($_.Leeg) { 0 } else { 1 } } })
-    $regels = @(); $n = 0
-    foreach ($a in $volg) { $n++; $regels += ('{0}. {1}: snelheidswinst {2}, kosten-baten {3}' -f $n, $a.Naam, $a.Impact.ToLower(), $a.Verdict.ToLower()) }
-    $beste = $volg[0]
-    if ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen' -and $beste.Koop) {
-        $zin = "De beste investering voor de snelheid is meer geheugen: $($beste.Koop)."
-    } elseif ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen') {
-        $zin = 'Voor de snelheid levert meer geheugen het meeste op, maar alleen als het uit te breiden is. Kan dat niet, dan maakt geen enkele upgrade deze pc merkbaar sneller.'
-    } elseif ($rangImpact[$beste.Impact] -ge 2) {
-        $zin = "De beste investering voor de snelheid is: $($beste.Naam.ToLower())."
-    } else {
-        $zin = 'Geen enkele upgrade maakt deze pc merkbaar sneller. Opruimen en minder opstartprogramma''s (de groepen hieronder) leveren meer op dan nieuwe onderdelen.'
-    }
-    if (@($advies | Where-Object { $_.Leeg }).Count) { $zin += ' De accu is defect: vervangen loont, vooral voor betrouwbaarheid (niet uitvallen zonder stekker, firmware-updates), nauwelijks voor snelheid.' }
-    Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
-        -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
-    $nUp = Get-UpgradeAantal
-    $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 upgrade-advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
+    $script:hwAdvies = @($advies)
+    $script:hwMerkModel = $merkModel
+    Set-HwConclusie
 
     # ---------------------------------------------------------- beveiliging
     Set-Status 'Beveiliging bekijken...' 94
@@ -4676,7 +4778,10 @@ function Get-HwCache {
     return $null
 }
 function Set-HwLabels([string[]]$Regels, $Live) {
+    $script:hwRuw = @($Regels)
     $r = @($Regels)
+    # Gemeten schijfsnelheid achter elke schijf (als die gemeten is)
+    if ($r.Count -eq 4) { try { $r[2] = Add-MetingAanSchijfregel ([string]$r[2]) } catch { } }
     if ($Live -and $r.Count -eq 4) {
         $r[3] = [regex]::Replace([string]$r[3], 'aan sinds \d+ dag\(en\)', ('aan sinds ' + $Live.Dagen + ' dag(en)'))
     }
@@ -5399,7 +5504,6 @@ New-ModulePaneel $script:modVersnellen @(
 
 # --- 4. Hardware upgraden (alleen advies: geen vinkjes, niets uit te voeren)
 New-ModulePaneel $script:modHardware @(
-    (New-Knop 'Schijven meten' { Invoke-Veilig { & $script:openOpslagMeten $null } }),
     (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' }),
     (New-Knop 'Hardware-info vernieuwen' { Invoke-Veilig { Start-Info -Vers } })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
