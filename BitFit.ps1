@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.25 (15-12-2026) - VitAll IT
+    BitFit 2.26 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.25'
+$script:versie = '2.26'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1209,10 +1209,23 @@ $script:modHardware = New-Module 'hardware' 'Hardware upgraden' 4 `
 $script:modHardware.Groepen = @(, @('Hardware', 'Onderdelen van deze pc, van belangrijk naar minder belangrijk'))
 $script:modHardware.Snelkoppeling = 'Hardware upgraden'
 $script:modHardware.Legenda = "Alleen advies: dit doe je zelf (of laat je doen). BitFit koopt of verandert niets.`r`n`r`n" +
-    "Snelheidswinst: hoeveel sneller de pc er merkbaar van wordt (Hoog, Middel, Klein of Geen).`r`n" +
+    "Snelheidswinst: hoeveel sneller de pc er merkbaar van wordt (Hoog, Middel, Klein of Geen). Klik op de kolomkop om hierop te sorteren; klik op Wat voor de gewone volgorde.`r`n" +
     "Kosten-baten: of het geld en moeite waard is. Prijzen zijn een indicatie (december 2026).`r`n" +
     "Bij sommige regels staat rechts een knop, bijvoorbeeld om de snelheid van je schijven te meten. Dubbelklikken op zo'n regel werkt ook."
-$script:modHardware.Sorteer = $script:modVersnellen.Sorteer
+# Standaard op volgorde van onderdelen; na een klik op de kolomkop Snelheidswinst op winst
+$script:hwSorteer = ''
+$script:modHardware.Sorteer = {
+    param($taken)
+    $rang = @{ 'Hoog' = 0; 'Middel' = 1; 'Klein' = 2; 'Geen' = 3 }
+    if ($script:hwSorteer -eq '') {
+        return ($taken | Sort-Object @{ Expression = { [int]$_.Data.Volgorde } }, @{ Expression = { $_.Titel } })
+    }
+    $af = ($script:hwSorteer -eq 'winst-af')
+    # De conclusie blijft bovenaan
+    $taken | Sort-Object @{ Expression = { if ([int]$_.Data.Volgorde -eq 1) { 0 } else { 1 } } },
+        @{ Expression = { $r = $rang[[string]$_.Data.Impact]; if ($null -eq $r) { $r = 4 }; if ($af) { $r } else { -$r } } },
+        @{ Expression = { [int]$_.Data.Volgorde } }
+}
 
 function Get-MapGrootte {
     param([string]$Pad, [datetime]$OuderDan = [datetime]::MaxValue)
@@ -2932,6 +2945,63 @@ function Get-SchoneRegel([string]$Regel) {
     return $r.Trim()
 }
 
+# Draait het programma dat bijgewerkt wordt nog (vaak onzichtbaar bij de klok)? Dan eerst netjes
+# sluiten; anders mislukt het bijwerken. Programma's met een open venster krijgen het verzoek
+# om te sluiten (zoals op het kruisje klikken) en worden nooit geforceerd: daar kan werk in staan.
+# Wat alleen op de achtergrond draaide, start BitFit na het bijwerken weer.
+function Get-ProgrammaMap([string]$Naam) {
+    $sleutels = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $hit = @(Get-ItemProperty $sleutels -ErrorAction SilentlyContinue | Where-Object { [string]$_.DisplayName -eq $Naam }) +
+           @(Get-ItemProperty $sleutels -ErrorAction SilentlyContinue | Where-Object { [string]$_.DisplayName -like "$Naam*" })
+    foreach ($h in $hit) {
+        $kandidaten = @([string]$h.InstallLocation,
+            ([string]$h.DisplayIcon -replace '"', '' -replace ',\s*-?\d+$', ''),
+            ([regex]::Match([string]$h.UninstallString, '"([^"]+)"').Groups[1].Value))
+        foreach ($k in $kandidaten) {
+            if (-not $k) { continue }
+            $m = $(if (Test-Path -LiteralPath $k -PathType Leaf) { Split-Path -Parent $k } else { $k })
+            $m = $m.TrimEnd('\')
+            if (-not (Test-Path -LiteralPath $m -PathType Container)) { continue }
+            # Nooit te algemene mappen (zoals Program Files zelf of de Windows-map)
+            $algemeen = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:windir, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramData, "$env:LOCALAPPDATA\Programs", $env:USERPROFILE) | Where-Object { $_ }
+            if ($m -in $algemeen -or ($m -split '\\').Count -lt 3 -or $m -like "$env:windir*") { continue }
+            return $m
+        }
+    }
+    return $null
+}
+
+function Stop-ProgrammaVoorUpdate([string]$Naam) {
+    $herstart = @()
+    $map = Get-ProgrammaMap $Naam
+    if (-not $map) { return $herstart }
+    $eigen = @($PID)
+    # Services niet aanraken: die regelt het installatieprogramma zelf
+    try { $eigen += @(Get-CimInstance Win32_Service -Filter 'ProcessId > 0' -ErrorAction Stop | ForEach-Object { [int]$_.ProcessId }) } catch { }
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Id -notin $eigen -and $_.Path -and $_.Path.StartsWith($map + '\', [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
+    if (-not $procs.Count) { return $herstart }
+    Write-Log "    Nog actief in $($map): $((@($procs | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ')"
+    foreach ($p in $procs) {
+        try {
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+                Set-Status "$($p.ProcessName) vragen om te sluiten..."
+                [void]$p.CloseMainWindow()
+            } else {
+                # Alleen op de achtergrond (bijvoorbeeld bij de klok): stoppen en straks weer starten
+                if ($p.Path -notin $herstart) { $herstart += $p.Path }
+                Stop-Process -Id $p.Id -Force -ErrorAction Stop
+                Write-Log "    Gestopt (achtergrond): $($p.ProcessName)"
+            }
+        } catch { }
+    }
+    $eind = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $eind -and @($procs | Where-Object { -not $_.HasExited }).Count) { Wait-Even 0.5; foreach ($p in $procs) { try { $p.Refresh() } catch { } } }
+    $open = @($procs | Where-Object { -not $_.HasExited })
+    if ($open.Count) { Write-Log "    Nog open (niet geforceerd, er kan werk in staan): $((@($open | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ')" }
+    return $herstart
+}
+
 $script:actWinget = {
     param($d)
     $wg = Get-WingetPad
@@ -2943,6 +3013,8 @@ $script:actWinget = {
         if ($d.Bron) { $arg += " --source $($d.Bron)" }
         if ($d.Onbekend) { $arg += ' --include-unknown' }
     }
+    $herstart = @()
+    if (-not $d.Alles) { try { $herstart = @(Stop-ProgrammaVoorUpdate $d.Naam) } catch { Write-Log "    Programma sluiten: $($_.Exception.Message)" } }
     $uitBestand = Join-Path $env:TEMP ('bitfit-winget-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
     Set-Status 'winget starten...'
     $p = Start-Process -FilePath $wg -ArgumentList $arg -WindowStyle Hidden -PassThru -RedirectStandardOutput $uitBestand
@@ -2959,6 +3031,11 @@ $script:actWinget = {
         }
     }
     $code = $p.ExitCode
+    # Wat op de achtergrond draaide weer starten (als het bestand er na het bijwerken nog is)
+    foreach ($exe in $herstart) {
+        # Via Verkenner starten, zodat het weer als gewone gebruiker draait (niet als beheerder, zoals BitFit)
+        if (Test-Path -LiteralPath $exe) { try { Start-Process -FilePath explorer.exe -ArgumentList "`"$exe`"" -ErrorAction Stop; Write-Log "    Weer gestart: $(Split-Path -Leaf $exe)" } catch { } }
+    }
     $uitvoer = @()
     if (Test-Path -LiteralPath $uitBestand) {
         foreach ($r in Get-Content -LiteralPath $uitBestand -Encoding UTF8 -ErrorAction SilentlyContinue) {
@@ -3723,8 +3800,7 @@ function Test-UpdateZoeken {
                 $script:updateLink.Text = "Versie $($res.Versie) staat klaar: herstart BitFit"
                 if (-not $script:updateLink.Visible) {
                     $script:updateLink.Visible = $true
-                    $script:versieStatus.Visible = $false
-                    $script:zijOnder.Height += $script:updateLink.Height - $script:versieStatus.Height
+                    $script:zijOnder.Height += $script:updateLink.Height
                 }
             } catch {
                 Write-Log "Nieuwe versie plaatsen mislukt: $($_.Exception.Message)"
@@ -4226,7 +4302,7 @@ $zij.BackColor = $script:kDonkerblauw
 
 $zijOnder = New-Object System.Windows.Forms.Panel
 $zijOnder.Dock = 'Bottom'
-$zijOnder.Height = 214
+$zijOnder.Height = 192
 $zijOnder.BackColor = $script:kDonkerblauw
 $zijOnder.Padding = New-Object System.Windows.Forms.Padding(20, 8, 12, 10)
 
@@ -4275,14 +4351,14 @@ $versieLabel.BringToFront()
 $zijOnder.Controls.Add($versieRij)
 
 $alleenBestaand = New-Object System.Windows.Forms.Label
-$alleenBestaand.Text = 'BitFit gebruikt alleen wat al op deze pc staat en installeert zelf geen extra software, alleen nieuwe versies van BitFit.'
+$alleenBestaand.Text = 'Onderhoud met wat Windows zelf al heeft: winget, Store en Windows Update. Geen extra software die je pc vertraagt.'
 $alleenBestaand.Dock = 'Top'
 $alleenBestaand.Height = 64
 $alleenBestaand.ForeColor = $script:kMint
 $alleenBestaand.Font = $script:fKlein
 $script:tipsZij = New-Object System.Windows.Forms.ToolTip
 $script:tipsZij.AutoPopDelay = 20000
-$script:tipsZij.SetToolTip($alleenBestaand, "BitFit werkt met Windows, PowerShell, winget, de Microsoft Store en Windows Update. Het downloadt of installeert zelf geen extra programma's.`r`nAlleen BitFit zelf haalt nieuwe versies op van github.com/vitall-it/BitFit, en plaatst ze alleen als de digitale handtekening van VitAll IT klopt.")
+$script:tipsZij.SetToolTip($alleenBestaand, "BitFit is onderhoud voor je pc: bijwerken, opruimen en versnellen in één venster.`r`nHet gebruikt de hulpmiddelen die Windows zelf al heeft (winget, Microsoft Store, Windows Update, PowerShell).`r`nDaardoor draait er niets extra's op de achtergrond dat de pc trager maakt, en werkt het zoals Windows het bedoeld heeft.`r`nAlleen BitFit zelf haalt nieuwe versies op van github.com/vitall-it/BitFit, en plaatst ze alleen als de digitale handtekening van VitAll IT klopt.")
 
 # Wekelijks vanzelf bijwerken (geplande taak, standaard aan)
 $script:weekVink = New-Object System.Windows.Forms.CheckBox
@@ -4355,7 +4431,8 @@ $script:versieStatus.Height = 22
 $script:versieStatus.TextAlign = 'MiddleLeft'
 $script:versieStatus.Font = $script:fKlein
 $script:versieStatus.ForeColor = $script:kMint
-$script:versieStatus.Text = $(if (Test-UpdateMogelijk) { 'Zoeken naar een nieuwe versie...' } else { 'Werkt zichzelf niet bij (niet via GitHub geïnstalleerd)' })
+$script:versieStatus.Text = ''
+$script:versieStatus.Visible = $false   # BitFit kijkt zelf op de achtergrond; alleen een nieuwe versie wordt gemeld (oranje)
 $script:updateLink = New-ZijLink 'Nieuwe versie staat klaar: herstarten' { Invoke-Veilig { Start-BitFitOpnieuw } }
 $script:updateLink.Dock = 'Bottom'
 $script:updateLink.Height = 36
@@ -4840,6 +4917,16 @@ New-ModulePaneel $script:modHardware @(
     (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
 $script:modHardware.Lv.CheckBoxes = $false
+# Klik op de kolomkop Snelheidswinst: sorteren op winst (nogmaals klikken = omdraaien). Klik op Wat: standaardvolgorde.
+$script:modHardware.Lv.add_ColumnClick({
+    param($afz, $e)
+    if ($e.Column -eq 1) { $script:hwSorteer = $(if ($script:hwSorteer -eq 'winst-af') { 'winst-op' } else { 'winst-af' }) }
+    elseif ($e.Column -eq 0) { $script:hwSorteer = '' }
+    else { return }
+    $kop = $script:modHardware.Lv.Columns
+    $kop[1].Text = 'Snelheidswinst' + $(switch ($script:hwSorteer) { 'winst-af' { ' ' + [char]0x25BC } 'winst-op' { ' ' + [char]0x25B2 } default { '' } })
+    Update-ModuleLijst $script:modHardware
+})
 $script:modHardware.KnopUitvoeren.Visible = $false
 
 # --- 3. Software bijwerken
