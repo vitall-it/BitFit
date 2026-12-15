@@ -88,7 +88,10 @@ try {
 }
 
 if (-not $bitfitFout -and (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'BitFit.lnk'))) {
-    Write-Host "Klaar: BitFit $bitfitVersie is geinstalleerd. BitFit wordt gestart en dit venster sluit." -ForegroundColor Green
+    $toon = $bitfitVersie
+    $mn = [regex]::Match($code, "\`$script:versieNaam = '([^']+)'")
+    if ($mn.Success) { $toon = $mn.Groups[1].Value }
+    Write-Host "Klaar: BitFit $toon is geinstalleerd. BitFit wordt gestart en dit venster sluit." -ForegroundColor Green
     Start-Sleep -Seconds 2
     Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'BitFit.lnk')
     exit

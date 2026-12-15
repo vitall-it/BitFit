@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.36 (15-12-2026) - VitAll IT
+    BitFit 0.65 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,10 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.36'
+# versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
+# versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
+$script:versie = '2.37'
+$script:versieNaam = '0.65'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1235,7 +1238,7 @@ function Save-Softwarelijst {
         # Leesbare lijst van alles wat er staat
         $txt = [IO.Path]::ChangeExtension($pad, '.txt')
         $alles = @($script:modVerwijderen.Taken | Where-Object { $_.Data } | Sort-Object Titel)
-        $regels = @("Software op $env:COMPUTERNAME, $('{0:dd-MM-yyyy HH:mm}' -f (Get-Date))", "Gemaakt met BitFit $script:versie van VitAll IT.", '',
+        $regels = @("Software op $env:COMPUTERNAME, $('{0:dd-MM-yyyy HH:mm}' -f (Get-Date))", "Gemaakt met BitFit $script:versieNaam van VitAll IT.", '',
             "Met BitFit (Software verwijderen > Softwarelijst > Software terugzetten) zet je de $aantal programma's uit het .json-bestand in een keer terug.",
             'Programma''s die winget niet kent, staan hieronder wel maar moet je zelf opnieuw installeren.', '')
         foreach ($t in $alles) { $regels += ('{0}  |  {1}  |  {2}' -f $t.Titel, [string]$t.Data.Versie, [string]$t.Data.Uitgever) }
@@ -3909,7 +3912,7 @@ footer{color:#3F4B5E;font-size:13px;padding:18px 40px;border-top:1px solid #DCE4
 $secties
 <h2>Verder</h2><ul>$extra</ul>
 </div>
-<footer>Gemaakt met BitFit $script:versie van VitAll IT. BitFit gebruikt alleen wat al op deze pc staat (Windows, PowerShell, winget, de Microsoft Store en Windows Update) en installeert zelf geen extra software. Logboek: $(& $enc $script:logBestand)</footer>
+<footer>Gemaakt met BitFit $script:versieNaam van VitAll IT. BitFit gebruikt alleen wat al op deze pc staat (Windows, PowerShell, winget, de Microsoft Store en Windows Update) en installeert zelf geen extra software. Logboek: $(& $enc $script:logBestand)</footer>
 </body></html>
 "@
     [IO.File]::WriteAllText($pad, $html, (New-Object System.Text.UTF8Encoding $true))
@@ -4252,9 +4255,12 @@ $script:blokUpdate = {
     [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$tok, [ref]$fouten)
     if (@($fouten).Count) { return [pscustomobject]@{ Status = 'geweigerd'; Melding = "Versie $nieuw bevat fouten; niet geplaatst." } }
 
+    # Het nummer dat de gebruiker ziet (versieNaam); oudere versies hebben dat niet
+    $mn = [regex]::Match($code, "\`$script:versieNaam = '([^']+)'")
+    $naam = $(if ($mn.Success) { $mn.Groups[1].Value } else { $nieuw })
     $pad = Join-Path $map 'BitFit-nieuw.ps1'
     [IO.File]::WriteAllBytes($pad, $bytes)
-    return [pscustomobject]@{ Status = 'klaar'; Versie = $nieuw; Pad = $pad; Datum = [string]$info.datum }
+    return [pscustomobject]@{ Status = 'klaar'; Versie = $nieuw; Naam = $naam; Pad = $pad; Datum = [string]$info.datum }
 }
 
 # Een fris belletje uit de geluiden die in Windows zelf zitten (C:\Windows\Media). Windows heeft
@@ -4278,7 +4284,7 @@ function Install-BitFitUpdate($Res) {
     $hier = Join-Path $script:map 'BitFit.ps1'
     Copy-Item -LiteralPath $hier -Destination (Join-Path $script:map 'BitFit-vorige.ps1') -Force
     Move-Item -LiteralPath $Res.Pad -Destination $hier -Force
-    Write-Log "BitFit $($Res.Versie) geplaatst (was $script:versie). Vorige versie bewaard als BitFit-vorige.ps1."
+    Write-Log "BitFit $($Res.Naam) (intern $($Res.Versie)) geplaatst (was $script:versieNaam). Vorige versie bewaard als BitFit-vorige.ps1."
 }
 
 function Set-VersieStatus([string]$Tekst, $Kleur, [string]$Tip = '') {
@@ -4326,13 +4332,13 @@ function Test-UpdateZoeken {
             $script:laatstActueel = Get-Date
             if ($res.Etag) { $script:updateEtag = [string]$res.Etag }
             Set-VersieStatus ([string][char]0x2713 + ' Je hebt de nieuwste versie') $script:kLichtblauw ("Gecontroleerd om {0:HH:mm} op github.com/vitall-it/BitFit." -f (Get-Date))
-            if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versie)." }
+            if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versieNaam)." }
         }
         'klaar' {
             try {
                 Install-BitFitUpdate $res
                 $script:updateGeplaatst = $res.Versie
-                $script:updateLink.Text = "BitFit $($res.Versie) beschikbaar`r`nHerstart BitFit"
+                $script:updateLink.Text = "BitFit $($res.Naam) beschikbaar`r`nHerstart BitFit"
                 Invoke-UpdateBel
                 if (-not $script:updateLink.Visible) {
                     $script:updateLink.Visible = $true
@@ -4407,7 +4413,7 @@ Set-TaakbalkId 'VitAllIT.BitFit'
 
 $form = New-Object System.Windows.Forms.Form
 $script:form = $form
-$form.Text = "BitFit $script:versie"
+$form.Text = "BitFit $script:versieNaam"
 $form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
 $form.AutoScaleMode = 'Dpi'
 $form.Font = $script:fNormaal
@@ -4899,7 +4905,7 @@ $versieRij = New-Object System.Windows.Forms.Panel
 $versieRij.Dock = 'Bottom'
 $versieRij.Height = 28
 $versieLabel = New-Object System.Windows.Forms.Label
-$versieLabel.Text = "BitFit $script:versie  ·  $script:versieDatum"
+$versieLabel.Text = "BitFit $script:versieNaam  ·  $script:versieDatum"
 $versieLabel.Dock = 'Fill'
 $versieLabel.TextAlign = 'MiddleLeft'
 $versieLabel.ForeColor = $script:kMint
@@ -4919,7 +4925,7 @@ if (Test-Path -LiteralPath $vitallPad) {
     $vitallVlak.Controls.Add($vitallLogo)
     $versieRij.Controls.Add($vitallVlak)
 } else {
-    $versieLabel.Text = "BitFit $script:versie  ·  VitAll IT"
+    $versieLabel.Text = "BitFit $script:versieNaam  ·  VitAll IT"
 }
 $versieRij.Controls.Add($versieLabel)
 $versieLabel.BringToFront()
@@ -5735,7 +5741,7 @@ $form.add_Shown({
         $script:secKlok.Start()
         Set-Grafieken $false
         Update-Scherm
-        Write-Log "BitFit $script:versie ($script:versieDatum) gestart op $env:COMPUTERNAME."
+        Write-Log "BitFit $script:versieNaam (intern $script:versie, $script:versieDatum) gestart op $env:COMPUTERNAME."
         if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
         Write-Opstart 'venster zichtbaar'
         # Opstartvolgorde: 1. hardware-info, 2. software verwijderen en bijwerken inlezen,
