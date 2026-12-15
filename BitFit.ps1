@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.32 (15-12-2026) - VitAll IT
+    BitFit 2.33 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.32'
+$script:versie = '2.33'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -599,7 +599,8 @@ function Get-HardwareInfo {
         # Videokaart(en). Win32_VideoController telt tot 4 GB; het echte videogeheugen staat in het register.
         $vram = @{}
         try {
-            foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction Stop)) {
+            # SilentlyContinue: de subsleutel 'Properties' is zelfs voor beheerders afgeschermd
+            foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })) {
                 $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
                 if (-not $p -or -not $p.DriverDesc) { continue }
                 $m = [double]0
@@ -2809,19 +2810,37 @@ $script:blokZoekWU = {
     $huidig = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
     if ($huidig -match '^(\d{2})H([12])$') { $nu = [int]$Matches[1] * 10 + [int]$Matches[2] } else { $nu = 999 }
     $global:wuSessie = New-Object -ComObject Microsoft.Update.Session
-    $zoeker = $global:wuSessie.CreateUpdateSearcher()
-    # Staat 'Updates voor andere Microsoft-producten' aan (Microsoft Update)? Dan daar zoeken:
-    # dat is Windows Update plus Office, .NET, SQL en andere Microsoft-software.
-    $bron = 'Windows Update'
+    # Zoeken bij Windows Update zelf en, als 'Updates voor andere Microsoft-producten' aan staat, ook bij
+    # Microsoft Update (Office, .NET en andere Microsoft-software). Beide, want sommige Windows-versies geven
+    # de maandelijkse Windows-update alleen via de ene bron. Ook 'OptionalInstallation': updates die de
+    # Instellingen-app los aanbiedt met een knop Installeren; die zoekt Windows niet standaard mee.
+    $bronnen = @(@{ Naam = 'Windows Update'; Sel = 2; Id = '' })
     try {
         $mu = @((New-Object -ComObject Microsoft.Update.ServiceManager).Services | Where-Object { [string]$_.ServiceID -eq '7971f918-a847-4430-9279-4a52d1efe18d' })
-        if ($mu.Count) { $zoeker.ServerSelection = 3; $zoeker.ServiceID = '7971f918-a847-4430-9279-4a52d1efe18d'; $bron = 'Microsoft Update' }
+        if ($mu.Count) { $bronnen += @{ Naam = 'Microsoft Update'; Sel = 3; Id = '7971f918-a847-4430-9279-4a52d1efe18d' } }
     } catch { }
-    $zoeker.Online = $true
-    $res = $zoeker.Search('IsInstalled=0 and IsHidden=0')
+    $gewoon = 'IsInstalled=0 and IsHidden=0'
+    $metLos = "IsInstalled=0 and IsHidden=0 and DeploymentAction='Installation' or IsInstalled=0 and IsHidden=0 and DeploymentAction='OptionalInstallation'"
+    $alle = [ordered]@{}
+    $zoekLog = @()
+    $laatsteFout = $null
+    foreach ($b in $bronnen) {
+        $zoeker = $global:wuSessie.CreateUpdateSearcher()
+        $zoeker.ServerSelection = $b.Sel
+        if ($b.Id) { $zoeker.ServiceID = $b.Id }
+        $zoeker.Online = $true
+        $res = $null
+        try { $res = $zoeker.Search($metLos) } catch {
+            try { $res = $zoeker.Search($gewoon) } catch { $laatsteFout = $_; $zoekLog += "$($b.Naam): fout $($_.Exception.Message)"; continue }
+        }
+        $zoekLog += "$($b.Naam): $($res.Updates.Count)"
+        foreach ($u in $res.Updates) { $k = [string]$u.Identity.UpdateID; if (-not $alle.Contains($k)) { $alle[$k] = $u } }
+    }
+    if (-not @($zoekLog | Where-Object { $_ -notmatch ': fout' }).Count -and $laatsteFout) { throw $laatsteFout }
+    $bron = ($bronnen | ForEach-Object { $_.Naam }) -join ' en '
     $global:wuUpdates = @{}
     $overgeslagen = @()
-    foreach ($u in $res.Updates) {
+    foreach ($u in $alle.Values) {
         $id = [string]$u.Identity.UpdateID
         # Geen bèta: Insider-builds en preview-updates niet aanbieden
         if ([string]$u.Title -match '\bPreview\b|Voorbeeld|Insider|\bBeta\b|Bèta|Canary') { $overgeslagen += [string]$u.Title; continue }
@@ -2833,6 +2852,12 @@ $script:blokZoekWU = {
         if ($isUpgrade -or $hoger) { $soort = 'groot' }
         elseif ($u.Type -eq 2 -and ($u.DriverClass -eq 'Firmware' -or $u.Title -match 'Firmware')) { $soort = 'firmware' }
         elseif ($u.BrowseOnly) { $soort = 'optioneel' }
+        elseif ([int]$u.DeploymentAction -eq 4) {
+            # Los aangeboden: alleen aanvinken als het een beveiligingsupdate is
+            $veilig = ([string]$u.MsrcSeverity -or [string]$u.Title -match 'Security|Beveiliging' -or
+                @($u.Categories | Where-Object { [string]$_.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441' }).Count)
+            if (-not $veilig) { $soort = 'optioneel' }
+        }
         [pscustomobject]@{
             Id      = $id
             Titel   = [string]$u.Title
@@ -2860,7 +2885,7 @@ $script:blokZoekWU = {
         $mp = Get-MpComputerStatus -ErrorAction Stop
         if ($mp.AntivirusEnabled) { $def = [pscustomobject]@{ Versie = [string]$mp.AntivirusSignatureVersion; Datum = $mp.AntivirusSignatureLastUpdated } }
     } catch { }
-    [pscustomobject]@{ Id = $null; Meta = $true; Bron = $bron; Overgeslagen = $overgeslagen; Laatst = $laatst; Insider = $insider; Snelst = $snelst; Defender = $def; Aantal = [int]$res.Updates.Count }
+    [pscustomobject]@{ Id = $null; Meta = $true; Bron = $bron; Overgeslagen = $overgeslagen; Laatst = $laatst; Insider = $insider; Snelst = $snelst; Defender = $def; Aantal = [int]$alle.Count; ZoekLog = ($zoekLog -join ', ') }
 }
 
 $script:blokInstalleerWU = {
@@ -2980,6 +3005,7 @@ function Test-ZoekenUpdates {
     $wuLijst = @($wu.Uit | Where-Object { $_ -and $_.Id })
     $defNodig = $false
     if ($wuMeta) {
+        Write-Log ("Windows Update per bron: {0}" -f $wuMeta.ZoekLog)
         Write-Log ("Windows Update: gezocht via {0}; {1} gevonden, {2} bèta/preview overgeslagen; Windows zocht zelf laatst {3}; Insider: {4}" -f $wuMeta.Bron, $wuMeta.Aantal, @($wuMeta.Overgeslagen).Count, $wuMeta.Laatst, $(if ($wuMeta.Insider) { $wuMeta.Insider } else { 'nee' }))
         foreach ($o in @($wuMeta.Overgeslagen)) { Write-Log "  overgeslagen (bèta/preview): $o" }
         # Defender: definities via Defender zelf, als Windows Update ze niet al aanbiedt
@@ -4501,7 +4527,7 @@ function Get-HwCache {
     try {
         $c = @($script:instellingen['HwCache'])
         $d = [datetime]::Parse([string]$script:instellingen['HwDatum'], [Globalization.CultureInfo]::InvariantCulture)
-        if ($c.Count -eq 4 -and $c[0] -and $d -gt (Get-Date).AddDays(-7)) { return $c }
+        if ($c.Count -eq 4 -and $c[0] -and [int]$script:instellingen['HwOpmaak'] -ge 2 -and $d -gt (Get-Date).AddDays(-7)) { return $c }
     } catch { }
     return $null
 }
@@ -4533,7 +4559,7 @@ function Test-Info {
     if ($info) {
         if ($info.Hw -and $info.Hw[1]) {
             Set-HwLabels @($info.Hw) $null
-            $script:instellingen['HwCache'] = @($info.Hw); $script:instellingen['HwDatum'] = (Get-Date).ToString('s'); Save-Instellingen
+            $script:instellingen['HwCache'] = @($info.Hw); $script:instellingen['HwDatum'] = (Get-Date).ToString('s'); $script:instellingen['HwOpmaak'] = 2; Save-Instellingen
             Write-Log "Hardware: $($info.Hw -join ' | ')"
         } else {
             $c = Get-HwCache
