@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.30 (15-12-2026) - VitAll IT
+    BitFit 2.31 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.30'
+$script:versie = '2.31'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -2715,6 +2715,7 @@ $script:modBijwerken.Groepen = @(
     @('klaar', 'Stand van zaken'),
     @('programmas', 'Programma''s (via winget)'),
     @('store', 'Microsoft Store, Office en Defender'),
+    @('fabrikant', 'Drivers van de fabrikant (met het programma dat al op deze pc staat)'),
     @('windows', 'Windows Update'),
     @('optioneel', 'Optionele updates (alleen als je er een reden voor hebt)'),
     @('zelf', 'Niet automatisch: zelf doen')
@@ -2723,8 +2724,9 @@ $script:modBijwerken.Legenda = "Vink aan wat bijgewerkt mag worden. Gewone updat
     "Programma's worden een voor een stil bijgewerkt met winget. De Store werkt zijn apps daarna zelf op de achtergrond bij.`r`n" +
     "Windows-updates worden gedownload en geinstalleerd; daarna kan een herstart nodig zijn.`r`n" +
     "Grote Windows-versies en firmware (BIOS) installeert BitFit niet: die start je zelf in Windows Update.`r`n" +
+    "Staat Dell Command | Update of Lenovo System Update al op de pc, dan laat BitFit dat de drivers van de fabrikant bijwerken. BIOS en firmware slaat BitFit daarbij over.`r`n" +
     "Bèta- en preview-updates (Windows Insider, 'Preview' in de naam) slaat BitFit altijd over. winget toont ook geen bètaversies.`r`n`r`n" +
-    "BitFit gebruikt hiervoor alleen wat al op deze pc staat (winget, de Microsoft Store en Windows Update) en installeert zelf geen extra software."
+    "BitFit gebruikt hiervoor alleen wat al op deze pc staat (winget, de Microsoft Store, Windows Update en eventueel het programma van de fabrikant) en installeert zelf geen extra software."
 $script:modBijwerken.Sorteer = { param($taken) $taken }
 $script:taakTekst = ''
 $script:rsWU = $null
@@ -2922,6 +2924,16 @@ function Test-ZoekenUpdates {
         New-Taak -Module $M -Groep 'store' -Titel 'Microsoft 365 / Office laten bijwerken' -Kolommen @((Format-Laatst $officeLaatst), '', 'Office') `
             -Toelichting ("Vraagt Office om te zoeken naar updates en die te installeren. Office doet dat zelf op de achtergrond; BitFit wacht daar niet op. Staat Word, Excel of Outlook open, dan maakt Office de update af zodra je ze sluit; BitFit sluit ze niet geforceerd.`r`n`r`nOffice volgt het updatekanaal dat al is ingesteld; BitFit zet het niet op een bètakanaal.`r`n`r`n{0}" -f (Get-LaatstZin $officeLaatst)) `
             -Actie $script:actOffice -Data @{ Pad = $c2r } -Gekozen (-not $officeRecent)
+    }
+
+    # Drivers van de fabrikant: alleen als Dell Command | Update of Lenovo System Update er al op staat
+    $fab = Get-FabrikantTool
+    if ($fab) {
+        $fabLaatst = Get-LaatstGedaan 'FabrikantGevraagd'
+        $fabRecent = ($fabLaatst -and $fabLaatst -gt (Get-Date).AddHours(-24))
+        New-Taak -Module $M -Groep 'fabrikant' -Titel "Drivers bijwerken met $($fab.Naam)" -Kolommen @(('laatst ' + (Format-Laatst $fabLaatst)), '', $fab.Merk) `
+            -Toelichting ("{0} staat al op deze pc. BitFit laat het zoeken naar drivers en software van {1} en die stil installeren, zonder vensters en zonder herstart. Windows Update heeft niet altijd de nieuwste drivers van de fabrikant; dit vult dat aan.`r`n`r`nBIOS- en firmware-updates slaat BitFit over: valt de stroom tijdens zo'n update uit, dan start de pc soms niet meer op. Die doe je zelf in {0}, met de lader aangesloten.`r`n`r`nWelke drivers het zijn, ziet BitFit pas bij het uitvoeren. Dit kan 5 tot 20 minuten duren. Daarna is vaak een herstart nodig.`r`n`r`n{2}`r`nProgramma: {3}" -f $fab.Naam, $fab.Merk, (Get-LaatstZin $fabLaatst), $fab.Pad) `
+            -Actie $script:actFabrikant -Data @{ Soort = $fab.Soort; Pad = $fab.Pad; Naam = $fab.Naam } -Gekozen (-not $fabRecent)
     }
 
     # Windows Update
@@ -3247,6 +3259,80 @@ function Get-RecentGedaan([string]$Sleutel) {
     return $null
 }
 function Set-Gedaan([string]$Sleutel) { $script:instellingen[$Sleutel] = (Get-Date).ToString('s'); Save-Instellingen }
+
+# --- drivers van de fabrikant. BitFit installeert deze programma's niet; het gebruikt ze alleen als ze er al staan.
+function Get-FabrikantTool {
+    $pf = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) | Where-Object { $_ } | Select-Object -Unique
+    foreach ($p in $pf) {
+        $dell = Join-Path $p 'Dell'
+        if (Test-Path -LiteralPath $dell) {
+            # Dell Command | Update, en Dell/Alienware Update als die dezelfde dcu-cli.exe meebrengen
+            $exe = @(Get-ChildItem -LiteralPath $dell -Filter 'dcu-cli.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if ($exe.Count) {
+                $naam = $(if ($exe[0].DirectoryName -match 'Alienware') { 'Alienware Update' } elseif ($exe[0].DirectoryName -match 'CommandUpdate') { 'Dell Command | Update' } else { 'Dell Update' })
+                return [pscustomobject]@{ Soort = 'dell'; Merk = 'Dell'; Naam = $naam; Pad = $exe[0].FullName }
+            }
+        }
+    }
+    foreach ($p in $pf) {
+        $exe = Join-Path $p 'Lenovo\System Update\tvsu.exe'
+        if (Test-Path -LiteralPath $exe) { return [pscustomobject]@{ Soort = 'lenovo'; Merk = 'Lenovo'; Naam = 'Lenovo System Update'; Pad = $exe } }
+    }
+    return $null
+}
+
+# Afsluitcodes van dcu-cli.exe volgens de handleiding van Dell Command | Update 4/5 (niet op elke versie getest)
+$script:dellCodes = @{
+    0 = 'klaar'; 1 = 'klaar, herstart nodig'; 2 = 'onbekende fout in Dell Command | Update'; 3 = 'dit is geen Dell-pc'
+    4 = 'geen beheerdersrechten'; 5 = 'er wacht nog een herstart van een eerdere update'; 6 = 'Dell Command | Update draait al'
+    7 = 'dit model wordt niet ondersteund'; 500 = 'geen updates gevonden'; 501 = 'fout bij het zoeken naar updates'
+    502 = 'afgebroken'; 503 = 'downloaden mislukt'
+}
+
+$script:blokFabrikant = {
+    param($soort, $pad, $log)
+    $ErrorActionPreference = 'Stop'
+    if ($soort -eq 'dell') {
+        # Alleen drivers, programma's en overige; BIOS en firmware niet. BitLocker wordt gepauzeerd voor het geval
+        # een oudere versie het filter negeert en toch een BIOS-update meeneemt.
+        $arg = "/applyUpdates -updateType=driver,application,others -reboot=disable -autoSuspendBitLocker=enable -outputLog=`"$log`""
+    } else {
+        # R = kritiek en aanbevolen (geen optionele). Herstarttype 3 = 'herstart nodig' maar herstart niet zelf.
+        # Pakketten die zelf herstarten of uitschakelen (1, 4) en BIOS/firmware (5) slaat BitFit over.
+        $arg = '/CM -search R -action INSTALL -includerebootpackages 3 -noreboot -noicon -nolicense'
+    }
+    $p = Start-Process -FilePath $pad -ArgumentList $arg -WindowStyle Hidden -Wait -PassThru
+    # Lenovo geeft het werk door aan Tvsukernel.exe; wacht tot die ook klaar is
+    while (Get-Process -Name 'Tvsukernel' -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 3 }
+    $regels = @()
+    if ($log -and (Test-Path -LiteralPath $log)) { $regels = @(Get-Content -LiteralPath $log -Tail 25 -ErrorAction SilentlyContinue) }
+    [pscustomobject]@{ Code = [int]$p.ExitCode; Regels = $regels }
+}
+
+$script:actFabrikant = {
+    param($d)
+    Set-Status "$($d.Naam) zoekt en installeert drivers. Dat kan 5 tot 20 minuten duren..."
+    $log = $(if ($d.Soort -eq 'dell') { Join-Path $env:TEMP ("BitFit-dell-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date)) } else { '' })
+    $uit = @(Invoke-OpAchtergrond -MaxMinuten 45 -Stopbaar -Blok $script:blokFabrikant -Argumenten @($d.Soort, $d.Pad, $log))
+    $r = @($uit | Where-Object { $_ -and $_.PSObject.Properties['Code'] } | Select-Object -Last 1)
+    if (-not $r.Count) { throw "$($d.Naam) gaf geen antwoord." }
+    $r = $r[0]
+    foreach ($regel in @($r.Regels)) { if ("$regel".Trim()) { Write-Log "    $($d.Naam): $regel" } }
+    if ($log) { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
+    Set-Gedaan 'FabrikantGevraagd'
+    if ($d.Soort -eq 'dell') {
+        $uitleg = $(if ($script:dellCodes.ContainsKey($r.Code)) { $script:dellCodes[$r.Code] } else { "afsluitcode $($r.Code)" })
+        if ($r.Code -in 1, 5) { $script:herstartNodig = $true; $script:herstartReden.Add($d.Naam) }
+        if ($r.Code -notin 0, 1, 5, 500) { throw "$($d.Naam): $uitleg (code $($r.Code))." }
+        return "$($uitleg.Substring(0,1).ToUpper())$($uitleg.Substring(1))."
+    }
+    # Lenovo geeft geen bruikbare afsluitcode; of er iets is geinstalleerd, zie je aan een wachtende herstart
+    $wacht = $false
+    foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { if (Test-Path -LiteralPath $k) { $wacht = $true } }
+    try { if ((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations) { $wacht = $true } } catch { }
+    if ($wacht) { $script:herstartNodig = $true; $script:herstartReden.Add($d.Naam); return 'Klaar; herstart nodig om de nieuwe drivers te gebruiken.' }
+    "Klaar (afsluitcode $($r.Code)). Details staan in Lenovo System Update zelf."
+}
 
 # Store-apps bijwerken via de Store zelf (AppInstallManager, dezelfde route als Bibliotheek > Updates).
 # Lukt dat niet, dan valt BitFit terug op het oude verzoek aan de Store (zonder wachten).
