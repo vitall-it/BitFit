@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.28 (15-12-2026) - VitAll IT
+    BitFit 2.29 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.28'
+$script:versie = '2.29'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -4475,7 +4475,7 @@ $zij.BackColor = $script:kDonkerblauw
 
 $zijOnder = New-Object System.Windows.Forms.Panel
 $zijOnder.Dock = 'Bottom'
-$zijOnder.Height = 192
+$zijOnder.Height = 208
 $zijOnder.BackColor = $script:kDonkerblauw
 $zijOnder.Padding = New-Object System.Windows.Forms.Padding(20, 8, 12, 10)
 
@@ -4524,9 +4524,9 @@ $versieLabel.BringToFront()
 $zijOnder.Controls.Add($versieRij)
 
 $alleenBestaand = New-Object System.Windows.Forms.Label
-$alleenBestaand.Text = 'BitFit onderhoudt je pc met wat Windows al heeft: winget, Store en Windows Update. Zonder extra software.'
+$alleenBestaand.Text = 'BitFit onderhoudt je pc met wat er al op staat: Windows Update, Microsoft Store en winget. Zonder extra software te installeren.'
 $alleenBestaand.Dock = 'Top'
-$alleenBestaand.Height = 64
+$alleenBestaand.Height = 80
 $alleenBestaand.ForeColor = $script:kMint
 $alleenBestaand.Font = $script:fKlein
 $script:tipsZij = New-Object System.Windows.Forms.ToolTip
