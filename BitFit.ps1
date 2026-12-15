@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.69 (15-12-2026) - VitAll IT
+    BitFit 0.70 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,8 +22,8 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.41'
-$script:versieNaam = '0.69'
+$script:versie = '2.42'
+$script:versieNaam = '0.70'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1908,13 +1908,13 @@ function Add-OpslagRegels($C) {
         $regels = @(); $kort = @(); $andereTraag = @(); $andereHdd = @()
         foreach ($d in @($meting.Schijven | Sort-Object { [string]$_.Letter -ne $sysLetter }, { [string]$_.Letter })) {
             $l = [string]$d.Letter
-            $kort += "${l}: $(Format-MBs $d.Lezen)" -replace ' MB/s$', ''
+            $kort += "${l}: $(Format-MBs $d.Lezen)"
             $r = "${l}: $($d.Soort), $(Format-Grootte ([double]$d.Grootte)): lezen $(Format-MBs $d.Lezen), schrijven $(Format-MBs $d.Schrijven), willekeurig lezen $(Format-MBs $d.Willekeurig)" + $(if ($l -eq $sysLetter) { '  (Windows)' } else { '' })
             if ($d.Traag) { $regels += ('{0} {1}   << TRAAG voor een {2} (normaal minstens {3} MB/s lezen)' -f [char]0x26A0, $r, $d.Soort, $d.Ondergrens); $rood = $true } else { $regels += "- $r" }
             if ($l -ne $sysLetter -and $d.Traag) { $andereTraag += "${l}:" }
             elseif ($l -ne $sysLetter -and [string]$d.Soort -eq 'HDD') { $andereHdd += "${l}:" }
         }
-        $titelExtra = ' (' + ($kort -join ' · ') + ' MB/s)'
+        $titelExtra = ' (' + ($kort -join ' · ') + ')'
         $adv = @()
         if ($sysM -and $sysM.Traag -and $soort -ne 'HDD') {
             $sImpact = 'Middel'; $sVerdict = 'Windows-schijf vervangen'
@@ -4630,7 +4630,7 @@ foreach ($def in @(@('CPU', '#1E439B'), @('Geheugen', '#38839E'), @('Schijf', '#
     $script:grafieken += $p
 }
 $script:tipsGraf = New-Object System.Windows.Forms.ToolTip
-foreach ($p in $script:grafieken) { $script:tipsGraf.SetToolTip($p, "Klik om de grafieken te verbergen.`r`nZolang BitFit bezig is, staan ze op pauze: dan gaat alle rekenkracht naar BitFit.") }
+foreach ($p in $script:grafieken) { $script:tipsGraf.SetToolTip($p, "Klik om de grafieken te verbergen.") }
 
 # Grafieken tonen: een vast pictogram rechtsboven (een klein grafiekje), alleen zichtbaar als de
 # grafieken verborgen zijn. Verbergen gaat door op een grafiek te klikken.
@@ -4855,15 +4855,7 @@ function Add-Meting($Paneel, [double]$Waarde, [string]$Tekst) {
 
 function Update-Prestaties {
     if (-not $script:instellingen.Grafieken) { return }
-    # Alleen meten als BitFit in rust is: tijdens opstarten, inlezen en uitvoeren gaat de rekenkracht naar BitFit
-    $bezigNu = $script:bezig -or $script:uitvoeren -or ($script:opstartFase -gt 0) -or @($script:modules | Where-Object { $_.Scannen }).Count
-    if ($bezigNu) {
-        if (-not $script:grafPauze) {
-            $script:grafPauze = $true
-            foreach ($p in $script:grafieken) { $p.Tag.Tekst = 'pauze'; $p.Invalidate() }
-        }
-        return
-    }
+    # De grafieken lopen altijd door, ook als BitFit bezig is
     if ($script:grafPauze) {
         $script:grafPauze = $false
         $script:netVorig = Get-NetwerkBytes; $script:netTijd = Get-Date
