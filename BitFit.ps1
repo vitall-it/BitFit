@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.31 (15-12-2026) - VitAll IT
+    BitFit 2.32 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.31'
+$script:versie = '2.32'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -582,9 +582,10 @@ function Set-Bezig([bool]$Aan) {
     Update-Tellers
 }
 
-# ------------------------------------------------------------------ hardware in drie regels
+# ------------------------------------------------------------------ hardware in vier regels
+# 1 processor, 2 geheugen en videokaart, 3 schijven met stationsletter, 4 Windows en model
 function Get-HardwareInfo {
-    $r = @('', '', '')
+    $r = @('', '', '', '')
     try {
         $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
         $cs  = Get-CimInstance Win32_ComputerSystem
@@ -594,21 +595,58 @@ function Get-HardwareInfo {
         if ($ram -le 0) { $ram = [double]$cs.TotalPhysicalMemory }
         $snelheid = ($mods | Where-Object { $_.Speed } | Select-Object -First 1).Speed
         $r[0] = '{0}  ·  {1} kernen, {2} threads' -f ([string]$cpu.Name).Trim(), $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors
-        $schijf = ''
+
+        # Videokaart(en). Win32_VideoController telt tot 4 GB; het echte videogeheugen staat in het register.
+        $vram = @{}
         try {
-            $part = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
-            $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
-            if ($pd) {
-                $soort = [string]$pd.MediaType
-                if ($soort -notin 'HDD', 'SSD' -and [string]$pd.BusType -eq 'NVMe') { $soort = 'SSD' }
-                $schijf = '{0} ({1}, {2})' -f ([string]$pd.FriendlyName).Trim(), $soort, (Format-Grootte ([double]$pd.Size))
+            foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction Stop)) {
+                $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+                if (-not $p -or -not $p.DriverDesc) { continue }
+                $m = [double]0
+                try { $m = [double]$p.'HardwareInformation.qwMemorySize' } catch { }
+                if ($m -le 0) { try { $v = $p.'HardwareInformation.MemorySize'; if ($v -is [byte[]] -and $v.Count -ge 4) { $m = [double][BitConverter]::ToUInt32($v, 0) } elseif ($v) { $m = [double]$v } } catch { } }
+                if ($m -gt [double]$vram[[string]$p.DriverDesc]) { $vram[[string]$p.DriverDesc] = $m }
             }
         } catch { }
-        $di = New-Object IO.DriveInfo $env:SystemDrive
-        $r[1] = '{0:N0} GB geheugen{1}  ·  {2}  ·  {3} {4} vrij' -f ($ram / 1GB), $(if ($snelheid) { " ($snelheid MHz)" } else { '' }), $schijf, $env:SystemDrive, (Format-Grootte $di.AvailableFreeSpace)
+        $gpus = @()
+        foreach ($v in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+            $naam = ([string]$v.Name).Trim()
+            if (-not $naam -or $naam -match 'Basic|Remote|Virtual|Parsec|Mirror|Meta|DisplayLink') { continue }
+            $m = [double]$vram[$naam]
+            if ($m -le 0) { $m = [double]$v.AdapterRAM }
+            # Onder 512 MB is het een ingebouwde videochip die het werkgeheugen deelt
+            $gpus += $(if ($m -ge 1GB) { '{0} ({1:N0} GB)' -f $naam, [Math]::Round($m / 1GB) } elseif ($m -ge 512MB) { '{0} ({1:N0} MB)' -f $naam, ($m / 1MB) } else { "$naam (ingebouwd)" })
+        }
+        $r[1] = '{0:N0} GB geheugen{1}  ·  {2}' -f ($ram / 1GB), $(if ($snelheid) { " ($snelheid MHz)" } else { '' }), $(if ($gpus.Count) { ($gpus | Select-Object -Unique) -join ' + ' } else { 'videokaart onbekend' })
+
+        # Schijven in de pc (geen USB-sticks), de Windows-schijf eerst
+        $schijven = @()
+        try {
+            $sysNr = -1
+            try { $sysNr = [int](Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop).DiskNumber } catch { }
+            $lijst = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.BusType -notin 'USB', 'SD', 'MMC', 'File Backed Virtual', 'Virtual' } |
+                Sort-Object @{ Expression = { [int]([string]$_.DeviceId -ne [string]$sysNr) } }, @{ Expression = { [int]$_.DeviceId } })
+            foreach ($pd in $lijst) {
+                $soort = [string]$pd.MediaType
+                if ([string]$pd.BusType -eq 'NVMe') { $soort = 'NVMe-SSD' } elseif ($soort -notin 'HDD', 'SSD') { $soort = [string]$pd.BusType }
+                $letters = @(Get-Partition -DiskNumber ([int]$pd.DeviceId) -ErrorAction SilentlyContinue | Where-Object { [string]$_.DriveLetter -match '^[A-Z]$' } | ForEach-Object { "$($_.DriveLetter):" })
+                # Grootte zoals op de doos (1 TB = 1000 GB), niet zoals Windows rekent (931 GB)
+                $gb = [double]$pd.Size / 1e9
+                $maat = $(if ($gb -ge 999) { '{0:0.#} TB' -f ([Math]::Round($gb / 1000 * 2) / 2) } else { '{0:N0} GB' -f $gb })
+                $t = '{0}{1} ({2}, {3}' -f $(if ($letters.Count) { ($letters -join ' ') + ' ' } else { '' }), ([string]$pd.FriendlyName).Trim(), $soort, $maat
+                if ([string]$pd.HealthStatus -and [string]$pd.HealthStatus -ne 'Healthy') { $t += ', let op: niet gezond' }
+                $schijven += "$t)"
+            }
+        } catch { }
+        if (-not $schijven.Count) {
+            $di = New-Object IO.DriveInfo $env:SystemDrive
+            $schijven = @('{0} {1}' -f $env:SystemDrive, (Format-Grootte $di.TotalSize))
+        }
+        $r[2] = $schijven -join '  ·  '
+
         $versie = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion
         $uptime = (Get-Date) - $os.LastBootUpTime
-        $r[2] = '{0} {1} (build {2})  ·  {3} {4}  ·  aan sinds {5:N0} dag(en)' -f ([string]$os.Caption -replace '^Microsoft\s+', ''), $versie, $os.BuildNumber, ([string]$cs.Manufacturer).Trim(), ([string]$cs.Model).Trim(), [Math]::Floor($uptime.TotalDays)
+        $r[3] = '{0} {1} (build {2})  ·  {3} {4}  ·  aan sinds {5:N0} dag(en)' -f ([string]$os.Caption -replace '^Microsoft\s+', ''), $versie, $os.BuildNumber, ([string]$cs.Manufacturer).Trim(), ([string]$cs.Model).Trim(), [Math]::Floor($uptime.TotalDays)
     } catch {
         $r[0] = 'Hardware kon niet worden gelezen.'
     }
@@ -4245,7 +4283,7 @@ $kop.Controls.Add($script:logoPaneel)
 
 # Hardware
 $script:hwLabels = @()
-for ($i = 0; $i -lt 3; $i++) {
+for ($i = 0; $i -lt 4; $i++) {
     $l = New-Object System.Windows.Forms.Label
     $l.AutoSize = $false
     $l.AutoEllipsis = $true
@@ -4378,7 +4416,7 @@ function Set-KopIndeling {
     $script:grafLink.Location = New-Object System.Drawing.Point($linkX, (S 12))
     $eind = $(if ($script:instellingen.Grafieken) { $x - (S 16) } else { $linkX - (S 16) })
     $breed = [Math]::Max((S 120), $eind - $links)
-    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 14) + $i * (S 22)), $breed, (S 20)) }
+    for ($i = 0; $i -lt 4; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 8) + $i * (S 20)), $breed, (S 20)) }
 }
 $kop.add_Resize({ Set-KopIndeling })
 
@@ -4463,17 +4501,17 @@ function Get-HwCache {
     try {
         $c = @($script:instellingen['HwCache'])
         $d = [datetime]::Parse([string]$script:instellingen['HwDatum'], [Globalization.CultureInfo]::InvariantCulture)
-        if ($c.Count -eq 3 -and $c[0] -and $d -gt (Get-Date).AddDays(-7)) { return $c }
+        if ($c.Count -eq 4 -and $c[0] -and $d -gt (Get-Date).AddDays(-7)) { return $c }
     } catch { }
     return $null
 }
 function Set-HwLabels([string[]]$Regels, $Live) {
     $r = @($Regels)
-    if ($Live -and $r.Count -eq 3) {
-        $r[1] = [regex]::Replace([string]$r[1], '(\S+:) [^·]*? vrij$', ('$1 ' + $Live.Vrij + ' vrij'))
-        $r[2] = [regex]::Replace([string]$r[2], 'aan sinds \d+ dag\(en\)', ('aan sinds ' + $Live.Dagen + ' dag(en)'))
+    if ($Live -and $r.Count -eq 4) {
+        $r[3] = [regex]::Replace([string]$r[3], 'aan sinds \d+ dag\(en\)', ('aan sinds ' + $Live.Dagen + ' dag(en)'))
     }
-    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].Text = [string]$r[$i] }
+    # Past een regel niet, dan eindigt hij op '...' en toont Windows de hele tekst als je erop wijst
+    for ($i = 0; $i -lt 4; $i++) { $script:hwLabels[$i].Text = [string]$r[$i] }
     $script:hwInfo = $r
 }
 function Start-Info([switch]$Vers) {
