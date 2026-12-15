@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.68 (15-12-2026) - VitAll IT
+    BitFit 0.69 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,8 +22,8 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.40'
-$script:versieNaam = '0.68'
+$script:versie = '2.41'
+$script:versieNaam = '0.69'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
