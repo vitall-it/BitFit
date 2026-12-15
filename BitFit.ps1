@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.20 (15-12-2026) - VitAll IT
+    BitFit 2.21 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.20'
+$script:versie = '2.21'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -2619,6 +2619,7 @@ $script:modBijwerken = New-Module 'bijwerken' 'Software bijwerken' 2 `
 $script:modBijwerken.Snelkoppeling = 'Alles bijwerken'   # pictogram van de oude snelkoppeling
 $script:modBijwerken.PictogramBron = '%SystemRoot%\System32\shell32.dll,238'
 $script:modBijwerken.Groepen = @(
+    @('klaar', 'Stand van zaken'),
     @('programmas', 'Programma''s (via winget)'),
     @('store', 'Microsoft Store, Office en Defender'),
     @('windows', 'Windows Update'),
@@ -2792,27 +2793,25 @@ function Test-ZoekenUpdates {
             -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw } -Gekozen $true
     }
 
-    # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. Pas als het
-    # verzoek langer dan 24 uur geleden is, staan ze weer in de lijst; anders zie je ze na elk
-    # opnieuw zoeken terug terwijl ze net gedaan zijn.
-    $recent = @()
-    $storeOm = Get-RecentGedaan 'StoreGevraagd'
-    if ($storeOm) {
-        $recent += 'Store-apps'
-    } else {
-        New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @('', '', 'Store') `
-            -Toelichting 'Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op. Na het uitvoeren staat deze regel 24 uur niet meer in de lijst.' `
-            -Actie $script:actStore -Gekozen $true
-    }
+    # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. De regels staan er
+    # altijd, met wanneer het voor het laatst gevraagd is. Minder dan 24 uur geleden: niet aangevinkt.
+    $microsoftNodig = $false
+    $storeLaatst = Get-LaatstGedaan 'StoreGevraagd'
+    $storeRecent = ($storeLaatst -and $storeLaatst -gt (Get-Date).AddHours(-24))
+    if (-not $storeRecent) { $microsoftNodig = $true }
+    New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @((Format-Laatst $storeLaatst), '', 'Store') `
+        -Toelichting ("Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op en kan niet zien of er echt updates klaarstonden.`r`n`r`n{0}" -f (Get-LaatstZin $storeLaatst)) `
+        -Actie $script:actStore -Gekozen (-not $storeRecent)
 
     # Microsoft 365 / Office (Klik-en-klaar-versie werkt zichzelf bij)
     $c2r = Join-Path $env:CommonProgramFiles 'microsoft shared\ClickToRun\OfficeC2RClient.exe'
-    $officeOm = Get-RecentGedaan 'OfficeGevraagd'
-    if ((Test-Path -LiteralPath $c2r) -and $officeOm) { $recent += 'Office' }
-    if ((Test-Path -LiteralPath $c2r) -and -not $officeOm) {
-        New-Taak -Module $M -Groep 'store' -Titel 'Microsoft 365 / Office laten bijwerken' -Kolommen @('', '', 'Office') `
-            -Toelichting "Vraagt Office om te zoeken naar updates en die te installeren. Office doet dat zelf op de achtergrond; BitFit wacht daar niet op. Staat Word, Excel of Outlook open, dan maakt Office de update af zodra je ze sluit; BitFit sluit ze niet geforceerd.`r`n`r`nOffice volgt het updatekanaal dat al is ingesteld; BitFit zet het niet op een bètakanaal." `
-            -Actie $script:actOffice -Data @{ Pad = $c2r } -Gekozen $true
+    if (Test-Path -LiteralPath $c2r) {
+        $officeLaatst = Get-LaatstGedaan 'OfficeGevraagd'
+        $officeRecent = ($officeLaatst -and $officeLaatst -gt (Get-Date).AddHours(-24))
+        if (-not $officeRecent) { $microsoftNodig = $true }
+        New-Taak -Module $M -Groep 'store' -Titel 'Microsoft 365 / Office laten bijwerken' -Kolommen @((Format-Laatst $officeLaatst), '', 'Office') `
+            -Toelichting ("Vraagt Office om te zoeken naar updates en die te installeren. Office doet dat zelf op de achtergrond; BitFit wacht daar niet op. Staat Word, Excel of Outlook open, dan maakt Office de update af zodra je ze sluit; BitFit sluit ze niet geforceerd.`r`n`r`nOffice volgt het updatekanaal dat al is ingesteld; BitFit zet het niet op een bètakanaal.`r`n`r`n{0}" -f (Get-LaatstZin $officeLaatst)) `
+            -Actie $script:actOffice -Data @{ Pad = $c2r } -Gekozen (-not $officeRecent)
     }
 
     # Windows Update
@@ -2827,12 +2826,10 @@ function Test-ZoekenUpdates {
         $d = $wuMeta.Defender
         if ($d -and -not @($wuLijst | Where-Object { $_.Titel -match 'Defender' }).Count) {
             $oud = $(if ($d.Datum) { ((Get-Date) - [datetime]$d.Datum).TotalHours } else { 999 })
-            if ($oud -ge 12) {
-                $defNodig = $true
-                New-Taak -Module $M -Groep 'store' -Titel ('Microsoft Defender-definities bijwerken (nu van {0:dd-MM HH:mm})' -f $d.Datum) -Kolommen @($d.Versie, '', 'Defender') `
-                    -Toelichting ("De virusdefinities zijn {0:N0} uur oud (versie {1}). BitFit laat Defender de nieuwste ophalen, zoals de knop 'Controleren op updates' in Windows-beveiliging." -f $oud, $d.Versie) `
-                    -Actie $script:actDefender -Gekozen $true
-            }
+            $defNodig = ($oud -ge 12)
+            New-Taak -Module $M -Groep 'store' -Titel 'Microsoft Defender-definities bijwerken' -Kolommen @(('van ' + (Format-Laatst $d.Datum)), $d.Versie, 'Defender') `
+                -Toelichting ("De virusdefinities zijn van {0:dd-MM-yyyy HH:mm} ({1:N0} uur oud, versie {2}). {3} BitFit laat Defender de nieuwste ophalen, zoals de knop 'Controleren op updates' in Windows-beveiliging." -f $d.Datum, $oud, $d.Versie, $(if ($defNodig) { 'Dat is ouder dan 12 uur, dus deze regel staat aan.' } else { 'Dat is recent genoeg; deze regel staat daarom niet aan.' })) `
+                -Actie $script:actDefender -Gekozen $defNodig
         }
         if ($wuMeta.Insider) {
             New-Taak -Module $M -Groep 'zelf' -Titel "Deze pc doet mee aan Windows Insider (kanaal: $($wuMeta.Insider))" -Kolommen @('', '', 'Bèta') `
@@ -2892,8 +2889,12 @@ function Test-ZoekenUpdates {
     $nGekozen = @(Get-GekozenTaken $M).Count
     $duur = Format-Duur ((Get-Date) - $M.Extra.Start)
     $overTekst = $(if ($wuMeta -and @($wuMeta.Overgeslagen).Count) { " $(@($wuMeta.Overgeslagen).Count) bèta/preview overgeslagen." } else { '' })
-    if ($recent.Count) { $overTekst += " $($recent -join ' en ') al gevraagd bij te werken (vandaag of gisteren)." }
-    $M.Info = $(if ($programmas.Count -eq 0 -and -not $defNodig -and @($wuLijst | Where-Object { $_.Soort -eq 'normaal' }).Count -eq 0) {
+    $allesBij = ($programmas.Count -eq 0 -and -not $defNodig -and -not $microsoftNodig -and @($wuLijst | Where-Object { $_.Soort -eq 'normaal' }).Count -eq 0)
+    if ($allesBij) {
+        New-Taak -Module $M -Groep 'klaar' -Titel ("{0} Alles is bijgewerkt (gecontroleerd om {1:HH:mm})" -f [char]0x2713, (Get-Date)) -Kolommen @('', '', '') -Kleuren @(, @(0, $script:kGroen, $true)) -Grijs $false `
+            -Toelichting ("Er zijn geen updates gevonden voor programma's (winget) en Windows ({0}). De Microsoft Store en Office zijn in de afgelopen 24 uur al gevraagd bij te werken.`r`n`r`nOptionele updates en dingen die je zelf moet doen staan hieronder, als die er zijn." -f $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }))
+    }
+    $M.Info = $(if ($allesBij) {
         "Alles is bijgewerkt (gezocht om {0:HH:mm} via winget en {3}, duurde {1}).{4} {2}" -f (Get-Date), $duur, $script:taakTekst, $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }), $overTekst
     } else {
         "{0} programma('s), {1} Windows-update(s){5} gevonden (gezocht om {2:HH:mm}, duurde {3}).{6} {4}" -f $programmas.Count, @($wuLijst | Where-Object { $_.Soort -in 'normaal', 'optioneel' }).Count, (Get-Date), $duur, $script:taakTekst, $(if ($defNodig) { ' en verouderde Defender-definities' } else { '' }), $overTekst
@@ -2960,7 +2961,26 @@ $script:actWinget = {
     throw ('winget gaf foutcode 0x{0:X8}' -f $code)
 }
 
-# Wanneer is iets voor het laatst gedaan? Geeft de tijd terug als dat minder dan 24 uur geleden is.
+# Wanneer is iets voor het laatst gedaan? (of $null)
+function Get-LaatstGedaan([string]$Sleutel) {
+    try { $w = [string]$script:instellingen[$Sleutel]; if ($w) { return [datetime]::Parse($w, [Globalization.CultureInfo]::InvariantCulture) } } catch { }
+    return $null
+}
+function Format-Laatst($Tijd) {
+    if (-not $Tijd) { return 'nog nooit' }
+    $t = [datetime]$Tijd
+    if ($t.Date -eq (Get-Date).Date) { return ('vandaag {0:HH:mm}' -f $t) }
+    if ($t.Date -eq (Get-Date).Date.AddDays(-1)) { return ('gisteren {0:HH:mm}' -f $t) }
+    return ('{0:dd-MM HH:mm}' -f $t)
+}
+function Get-LaatstZin($Tijd) {
+    if (-not $Tijd) { return 'BitFit heeft dit op deze pc nog niet eerder gevraagd.' }
+    $zin = "Laatst gevraagd: $(Format-Laatst $Tijd)."
+    if ([datetime]$Tijd -gt (Get-Date).AddHours(-24)) { $zin += ' Dat is minder dan 24 uur geleden, daarom staat deze regel niet aan. Aanvinken mag altijd.' }
+    return $zin
+}
+
+# Geeft de tijd terug als iets minder dan 24 uur geleden is gedaan.
 function Get-RecentGedaan([string]$Sleutel) {
     try {
         $w = [string]$script:instellingen[$Sleutel]
@@ -3301,8 +3321,8 @@ function Start-Uitvoeren([object[]]$Modules) {
             }
         }
 
-        foreach ($t in $taken) {
-            if ($script:stopGevraagd) { break }
+        $voerUit = {
+            param($t)
             Show-Module $t.Module
             $script:huidigeTaak = $t
             $script:actieTitel = "$($t.Module.Naam)  ›  $($t.Titel)"
@@ -3332,7 +3352,40 @@ function Start-Uitvoeren([object[]]$Modules) {
             if ($t.Item -and $t.Item.Selected) { Show-Details $t.Module $t }
             Update-Tellers
         }
+        foreach ($t in $taken) {
+            if ($script:stopGevraagd) { break }
+            & $voerUit $t
+        }
         foreach ($t in $taken) { if ($t.Status -eq 'Wacht') { $t.Status = ''; Update-TaakItem $t } }
+
+        # Na het bijwerken opnieuw zoeken: een update maakt soms een volgende zichtbaar (bijvoorbeeld
+        # bij Windows Update). Wat nieuw is, meteen ook bijwerken. Hoogstens twee extra rondes, en
+        # nooit iets dat in deze run al geprobeerd is.
+        $ronde = 0
+        try {
+        while ($ronde -lt 2 -and -not $script:stopGevraagd -and @($taken | Where-Object { $_.Module -eq $script:modBijwerken -and $_.Status -eq 'Gedaan' }).Count) {
+            $ronde++
+            $script:actieTitel = 'Software bijwerken: opnieuw zoeken naar updates'
+            $script:actieStart = Get-Date
+            Set-Status 'Controleren of er na het bijwerken nog nieuwe updates zijn...'
+            Write-Log "Na het bijwerken opnieuw zoeken (ronde $ronde)."
+            Start-ZoekenUpdates
+            while ($script:modBijwerken.Scannen) { Wait-Even 0.5; Test-ZoekenUpdates; if ($script:stopGevraagd) { break } }
+            if ($script:stopGevraagd) { break }
+            $al = @($taken | ForEach-Object { $_.Titel })
+            $nieuw = @(Get-GekozenTaken $script:modBijwerken | Where-Object { $_.Titel -notin $al })
+            if (-not $nieuw.Count) { Write-Log 'Geen nieuwe updates meer gevonden.'; break }
+            Write-Log "Na het bijwerken nog $($nieuw.Count) update(s) gevonden; die worden nu ook bijgewerkt."
+            $taken += $nieuw
+            $script:runTotaal = $taken.Count
+            foreach ($t in $nieuw) { $t.Status = 'Wacht'; Update-TaakItem $t }
+            foreach ($t in $nieuw) {
+                if ($script:stopGevraagd) { break }
+                & $voerUit $t
+            }
+            foreach ($t in $nieuw) { if ($t.Status -eq 'Wacht') { $t.Status = ''; Update-TaakItem $t } }
+        }
+        } catch { Write-Log "Opnieuw zoeken na het bijwerken lukte niet: $($_.Exception.Message)"; $script:modBijwerken.Scannen = $false }
 
         # Afronden per onderdeel
         $script:huidigeTaak = $null
@@ -3773,9 +3826,14 @@ foreach ($def in @(@('CPU', '#1E439B'), @('Geheugen', '#38839E'), @('Schijf', '#
             $rand.Dispose(); $raster.Dispose()
         } catch { }
     })
+    # Klikken op een grafiek verbergt de grafieken
+    $p.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $p.add_Click({ Set-Grafieken $false })
     $kop.Controls.Add($p)
     $script:grafieken += $p
 }
+$script:tipsGraf = New-Object System.Windows.Forms.ToolTip
+foreach ($p in $script:grafieken) { $script:tipsGraf.SetToolTip($p, "Klik om de grafieken te verbergen.`r`nZolang BitFit bezig is, staan ze op pauze: dan gaat alle rekenkracht naar BitFit.") }
 
 # Grafieken tonen of verbergen. Bij het opstarten zijn ze verborgen; verborgen meet BitFit niets.
 $script:grafLink = New-Object System.Windows.Forms.LinkLabel
@@ -3788,7 +3846,10 @@ $kop.Controls.Add($script:grafLink)
 function Set-Grafieken([bool]$Aan) {
     $script:instellingen.Grafieken = $Aan
     foreach ($p in $script:grafieken) { $p.Visible = $Aan }
-    $script:grafLink.Text = $(if ($Aan) { 'Prestatiegrafieken verbergen' } else { 'Prestatiegrafieken tonen' })
+    # De link staat alleen rechtsboven als de grafieken verborgen zijn; verbergen gaat door op een grafiek te klikken
+    $script:grafLink.Text = 'Prestatiegrafieken tonen'
+    $script:grafLink.Visible = -not $Aan
+    $script:grafPauze = $false
     $script:netVorig = Get-NetwerkBytes; $script:netTijd = Get-Date
     Set-KopIndeling
 }
@@ -3797,16 +3858,17 @@ $script:grafLink.add_LinkClicked({ Set-Grafieken (-not $script:instellingen.Graf
 function Set-KopIndeling {
     $w = $script:kop.ClientSize.Width
     $h = $script:kop.ClientSize.Height
-    $tb = S 136; $th = S 72; $tus = S 12; $rechts = S 22
+    $tb = S 104; $th = S 64; $tus = S 8; $rechts = S 22
     $x = $w - $rechts - 4 * $tb - 3 * $tus
     for ($i = 0; $i -lt 4; $i++) {
         $script:grafieken[$i].SetBounds(($x + $i * ($tb + $tus)), [int](($h - $th) / 2), $tb, $th)
     }
     $links = $script:logoPaneel.Right + (S 22)
-    $eind = $(if ($script:instellingen.Grafieken) { $x - (S 20) } else { $w - $rechts })
+    $linkX = $w - $rechts - $script:grafLink.Width
+    $script:grafLink.Location = New-Object System.Drawing.Point($linkX, (S 8))
+    $eind = $(if ($script:instellingen.Grafieken) { $x - (S 16) } else { $linkX - (S 16) })
     $breed = [Math]::Max((S 120), $eind - $links)
-    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 10) + $i * (S 21)), $breed, (S 20)) }
-    $script:grafLink.Location = New-Object System.Drawing.Point(($links - 2), (S 74))
+    for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 14) + $i * (S 22)), $breed, (S 20)) }
 }
 $kop.add_Resize({ Set-KopIndeling })
 
@@ -3926,10 +3988,23 @@ function Add-Meting($Paneel, [double]$Waarde, [string]$Tekst) {
 
 function Update-Prestaties {
     if (-not $script:instellingen.Grafieken) { return }
+    # Alleen meten als BitFit in rust is: tijdens opstarten, inlezen en uitvoeren gaat de rekenkracht naar BitFit
+    $bezigNu = $script:bezig -or $script:uitvoeren -or ($script:opstartFase -gt 0) -or @($script:modules | Where-Object { $_.Scannen }).Count
+    if ($bezigNu) {
+        if (-not $script:grafPauze) {
+            $script:grafPauze = $true
+            foreach ($p in $script:grafieken) { $p.Tag.Tekst = 'pauze'; $p.Invalidate() }
+        }
+        return
+    }
+    if ($script:grafPauze) {
+        $script:grafPauze = $false
+        $script:netVorig = Get-NetwerkBytes; $script:netTijd = Get-Date
+    }
     $cpu = Get-CpuProcent
     if ($null -ne $cpu) { Add-Meting $script:grafieken[0] $cpu ('{0:N0}%' -f $cpu) }
     $mem = Get-Geheugen
-    Add-Meting $script:grafieken[1] $mem[0] ('{0:N1}/{1:N1} GB' -f $mem[1], $mem[2])
+    Add-Meting $script:grafieken[1] $mem[0] ('{0:N0}%' -f $mem[0])
     $sch = Get-SchijfActief
     if ($null -ne $sch) { Add-Meting $script:grafieken[2] $sch ('{0:N0}%' -f $sch) }
     $nu = Get-Date
@@ -3942,7 +4017,7 @@ function Update-Prestaties {
     foreach ($v in $netDat.Waarden) { if ($v -gt $hoogste) { $hoogste = $v } }
     if ($mbit -gt $hoogste) { $hoogste = $mbit }
     $netDat.Max = $hoogste * 1.15
-    Add-Meting $script:grafieken[3] $mbit $(if ($mbit -ge 10) { '{0:N0} Mbit/s' -f $mbit } else { '{0:N1} Mbit/s' -f $mbit })
+    Add-Meting $script:grafieken[3] $mbit $(if ($mbit -ge 10) { '{0:N0} Mb/s' -f $mbit } else { '{0:N1} Mb/s' -f $mbit })
 }
 
 # ------------------------------------------------------------------ linkerbalk met de drie onderdelen
