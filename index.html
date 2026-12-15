@@ -3,116 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BitFit van VitAll IT: je Windows-pc bijwerken, opruimen en versnellen</title>
-<meta name="description" content="BitFit werkt je programma's en Windows bij, ruimt software op die je niet meer gebruikt en laat zien wat je pc sneller maakt. Installeren duurt een minuut.">
-<meta property="og:title" content="BitFit van VitAll IT">
-<meta property="og:description" content="Je Windows-pc bijwerken, opruimen en versnellen, in één venster.">
+<title>BitFit: je pc weer fit</title>
+<meta name="description" content="BitFit werkt bij, ruimt op en versnelt je Windows-pc met wat er al op staat. Installeren in een minuut.">
+<meta property="og:title" content="BitFit: je pc weer fit">
+<meta property="og:description" content="Bijwerken, opruimen en versnellen in één venster. Zonder extra software.">
 <meta property="og:image" content="https://bitfit.vitall.nu/schermafbeelding.png">
 <meta property="og:url" content="https://bitfit.vitall.nu/">
-<meta property="og:type" content="website">
 <link rel="icon" href="BitFit.ico">
 <style>
 :root{--blauw:#1E439B;--petrol:#38839E;--mint:#84CFC5;--oranje:#FF7F27;--tint:#E8F6FD;--tint2:#EDF8F6;--tekst:#14213D;--grijs:#3F4B5E;--lijn:#DCE4EC}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{margin:0;font-family:"Open Sans","Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:var(--tekst);background:#fff;font-size:17px;line-height:1.6}
-h1,h2,h3{font-family:"Jost","Segoe UI",system-ui,Arial,sans-serif;color:var(--blauw);line-height:1.2;margin:0 0 .5em}
-h1{font-size:clamp(32px,4.4vw,50px);font-weight:600}
-h2{font-size:clamp(26px,3vw,34px);font-weight:600}
-h3{font-size:20px;font-weight:600}
-a{color:var(--blauw)}
+body{margin:0;font-family:"Open Sans","Segoe UI",system-ui,Arial,sans-serif;color:var(--tekst);font-size:17px;line-height:1.55}
+h1,h2{font-family:"Jost","Segoe UI",system-ui,Arial,sans-serif;color:var(--blauw);line-height:1.15;margin:0}
 .raster{max-width:1200px;margin:0 auto;padding:0 48px}
-.leestekst{max-width:62ch}
-
-/* kopbalk */
-.kop{border-bottom:1px solid var(--lijn)}
-.kop .raster{display:flex;align-items:center;justify-content:space-between;height:78px}
-.logo{height:44px;width:auto;display:block;overflow:visible}
-.p{fill:var(--oranje);animation:spring 4.8s cubic-bezier(.3,0,.3,1) infinite}
-.p2{animation-delay:.5s}
+.kop .raster{display:flex;align-items:center;justify-content:space-between;height:76px}
+.logo{height:42px;width:auto;display:block;overflow:visible}
+.p{fill:var(--oranje);animation:spring 4.8s cubic-bezier(.3,0,.3,1) infinite}.p2{animation-delay:.5s}
 @keyframes spring{0%,74%,100%{transform:translateY(0)}79%{transform:translateY(-320px)}84%{transform:translateY(0)}88%{transform:translateY(-120px)}92%{transform:translateY(0)}}
-.van{display:flex;align-items:center;gap:10px;color:var(--grijs);font-size:14px;text-decoration:none}
-.van img{height:30px;width:auto}
+.vitall img{height:30px;display:block}
 
-/* opening */
-.opening{padding:64px 0 72px}
-.opening .raster{display:grid;grid-template-columns:1.1fr 1fr;gap:56px;align-items:start}
-.lead{font-size:20px;color:var(--grijs);margin:0 0 22px}
-.punten{list-style:none;padding:0;margin:0 0 8px}
-.punten li{padding-left:28px;position:relative;margin:6px 0}
-.punten li::before{content:"";position:absolute;left:4px;top:.62em;width:10px;height:10px;background:var(--oranje)}
-
-/* installatiekaart */
-.kaart{background:#fff;border:2px solid var(--blauw);padding:28px 30px;box-shadow:10px 10px 0 var(--mint)}
-.kaart h2{font-size:26px}
-.knop{display:flex;align-items:center;justify-content:center;font:600 19px/1.2 "Jost","Segoe UI",system-ui,sans-serif;background:var(--oranje);color:#fff;border:0;padding:18px 26px;cursor:pointer;width:100%}
-.knop:hover{background:#ec6c14}
-.knop:focus-visible{outline:3px solid var(--blauw);outline-offset:3px}
+.held{padding:40px 0 56px;text-align:center}
+h1{font-size:clamp(36px,5.5vw,62px);font-weight:700}
+h1 em{font-style:normal;color:var(--oranje)}
+.sub{font-size:20px;color:var(--grijs);max-width:46ch;margin:16px auto 30px}
+.knop{font:600 20px/1 "Jost","Segoe UI",system-ui,sans-serif;background:var(--oranje);color:#fff;border:0;padding:20px 34px;cursor:pointer;box-shadow:6px 6px 0 var(--mint)}
+.knop:hover{background:#ec6c14}.knop:focus-visible{outline:3px solid var(--blauw);outline-offset:3px}
 .knop.klaar{background:var(--petrol)}
-.stappen{counter-reset:s;list-style:none;padding:0;margin:22px 0 0}
-.stappen li{counter-increment:s;position:relative;padding:0 0 14px 44px}
-.stappen li::before{content:counter(s);position:absolute;left:0;top:0;width:30px;height:30px;background:var(--blauw);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:15px}
-kbd{font-family:inherit;font-size:.9em;border:1px solid var(--lijn);border-bottom-width:2px;padding:1px 6px;background:var(--tint2);white-space:nowrap}
-.regel{display:block;font:13px/1.5 Consolas,"Cascadia Mono",monospace;background:var(--tint);color:var(--tekst);padding:10px 12px;margin:6px 0 0;word-break:break-all;user-select:all}
-.klein{font-size:14px;color:var(--grijs)}
-.telefoon{display:none;background:var(--tint);padding:12px 14px;margin:0 0 16px;font-size:15px}
+.stappen{display:flex;justify-content:center;gap:26px;flex-wrap:wrap;list-style:none;padding:0;margin:26px 0 0;color:var(--grijs);font-size:16px}
+.stappen li b{display:inline-flex;width:24px;height:24px;align-items:center;justify-content:center;background:var(--blauw);color:#fff;font-size:13px;margin-right:8px}
+kbd{font-family:inherit;font-size:.92em;border:1px solid var(--lijn);border-bottom-width:2px;padding:0 5px;background:var(--tint2)}
+.klein{font-size:13px;color:var(--grijs);margin-top:14px}
+.telefoon{display:none;background:var(--tint);padding:10px 14px;margin:0 auto 18px;max-width:46ch}
 
-/* schermafbeelding */
-.scherm{background:var(--tint);padding:64px 0}
-.scherm figure{margin:0}
-.scherm img{width:100%;height:auto;display:block;border:1px solid var(--lijn);box-shadow:10px 10px 0 var(--mint);background:#fff}
-.scherm figcaption{margin-top:18px;color:var(--grijs);font-size:15px}
+.demo{padding:0 0 64px}
+.demo img{width:100%;height:auto;display:block;border:1px solid var(--lijn);box-shadow:12px 12px 0 var(--mint)}
 
-/* onderdelen */
-.blok{padding:72px 0}
-.vier{display:grid;grid-template-columns:repeat(4,1fr);gap:22px;margin-top:28px}
-.vak{border-top:4px solid var(--blauw);background:var(--tint2);padding:20px 20px 22px}
-.vak .nr{font:600 15px/1 "Jost","Segoe UI",sans-serif;color:var(--oranje);display:block;margin-bottom:8px}
-.vak p{margin:0;font-size:16px;color:var(--grijs)}
+.vier{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-top:4px solid var(--blauw)}
+.vier div{padding:22px 22px 26px;background:var(--tint2);border-right:1px solid #fff}
+.vier b{display:block;font:600 20px/1.2 "Jost","Segoe UI",sans-serif;color:var(--blauw);margin-bottom:6px}
+.vier span{color:var(--grijs);font-size:16px}
 
-/* veilig */
-.veilig{background:var(--blauw);color:#fff;padding:72px 0;border-bottom:5px solid var(--oranje)}
-.veilig h2{color:#fff}
-.veilig ul{list-style:none;padding:0;margin:24px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:14px 40px}
-.veilig li{padding-left:30px;position:relative}
-.veilig li::before{content:"";position:absolute;left:2px;top:.45em;width:14px;height:8px;border-left:3px solid var(--mint);border-bottom:3px solid var(--mint);transform:rotate(-45deg)}
-.veilig a{color:#fff}
+.veilig{background:var(--blauw);color:#fff;margin-top:64px;padding:44px 0;border-bottom:5px solid var(--oranje)}
+.veilig .raster{display:flex;gap:40px;flex-wrap:wrap;justify-content:space-between}
+.veilig div{flex:1 1 220px}
+.veilig b{display:block;font:600 19px/1.25 "Jost","Segoe UI",sans-serif;margin-bottom:4px}
+.veilig span{color:#E8F6FD;font-size:15px}
 
-/* vragen */
-details{border-bottom:1px solid var(--lijn);padding:16px 0}
-details:first-of-type{border-top:1px solid var(--lijn)}
-summary{cursor:pointer;font-weight:600;color:var(--blauw);list-style:none;position:relative;padding-right:30px}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"+";position:absolute;right:4px;top:-2px;font-size:24px;color:var(--oranje)}
-details[open] summary::after{content:"\2013"}
-details p{margin:10px 0 0;max-width:62ch}
-code{font:15px Consolas,"Cascadia Mono",monospace;background:var(--tint);padding:1px 5px}
+.voet{padding:24px 0;font-size:14px;color:var(--grijs)}
+.voet .raster{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between}
+.voet a{color:var(--blauw)}
+details{max-width:62ch}
+summary{cursor:pointer;color:var(--blauw)}
 
-/* voet */
-.voet{border-top:1px solid var(--lijn);padding:28px 0;font-size:14px;color:var(--grijs)}
-.voet .raster{display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center;justify-content:space-between}
-.voet img{height:26px;width:auto;display:block}
-
-@media (max-width:980px){
-  .opening .raster{grid-template-columns:1fr;gap:40px}
-  .vier{grid-template-columns:1fr 1fr}
-  .veilig ul{grid-template-columns:1fr}
-}
-@media (max-width:700px){
-  .raster{padding:0 18px}
-  .opening{padding:40px 0 48px}
-  .vier{grid-template-columns:1fr}
-  .kaart{padding:22px 20px}
-  .van span{display:none}
-}
-@media (prefers-reduced-motion:reduce){.p{animation:none}html{scroll-behavior:auto}}
+@media (max-width:900px){.vier{grid-template-columns:1fr 1fr}}
+@media (max-width:600px){.raster{padding:0 18px}.demo img{box-shadow:6px 6px 0 var(--mint)}.vier{grid-template-columns:1fr}.stappen{flex-direction:column;align-items:center;gap:8px}}
+@media (prefers-reduced-motion:reduce){.p{animation:none}}
 </style>
 </head>
 <body>
-
-<header class="kop">
-  <div class="raster">
-    <a href="./" aria-label="BitFit, naar boven"><svg class="logo" viewBox="0 -260 2485 1240" role="img" aria-label="BitFit"><title>BitFit</title><g transform="translate(40,840) scale(1,-1)">
+<header class="kop"><div class="raster">
+  <a href="./" aria-label="BitFit"><svg class="logo" viewBox="0 -260 2485 1240" role="img" aria-label="BitFit"><title>BitFit</title><g transform="translate(40,840) scale(1,-1)">
 <path transform="translate(0)" fill="#1E439B" d="M478 376Q521 396 548 428Q580 467 580 522Q580 582 547.5 621.5Q515 661 459.5 680.5Q404 700 331 700H74V0H348Q431 0 492.0 20.5Q553 41 586.5 84.0Q620 127 620 197Q620 250 596.5 287.5Q573 325 534 350Q508 366 478 376ZM243 304H329Q354 304 374.5 299.5Q395 295 411.0 285.0Q427 275 436.0 259.0Q445 243 445 221Q445 187 429.5 167.5Q414 148 388.0 139.5Q362 131 329 131H243ZM243 422V569H313Q357 569 381.0 551.0Q405 533 405 497Q405 473 394.0 456.5Q383 440 362.5 431.0Q342 422 313 422Z"/>
 <path transform="translate(664)" fill="#1E439B" d="M65 460V0H211V460Z"/>
 <path transform="translate(940)" fill="#1E439B" d="M5 460V335H86V0H231V335H313V460H231V620H86V460Z"/>
@@ -122,139 +72,68 @@ code{font:15px Consolas,"Cascadia Mono",monospace;background:var(--tint);padding
 
 
 </g><circle class="p p1" cx="842.0" cy="212.1" r="86.1"/><circle class="p p2" cx="1989.0" cy="212.1" r="86.1"/></svg></a>
-    <a class="van" href="mailto:beheer@vitall.nu"><span>een hulpmiddel van</span><img src="vitall-it-logo.png" alt="VitAll IT"></a>
-  </div>
-</header>
+  <a class="vitall" href="mailto:beheer@vitall.nu" title="VitAll IT"><img src="vitall-it-logo.png" alt="VitAll IT"></a>
+</div></header>
 
 <main>
-<section class="opening">
-  <div class="raster">
-    <div>
-      <h1>Je pc weer fit, zonder gedoe.</h1>
-      <p class="lead leestekst">BitFit werkt je programma's en Windows bij, ruimt software op die je niet meer gebruikt en laat zien wat je pc sneller maakt. Alles in één overzichtelijk venster.</p>
-      <ul class="punten">
-        <li>Alles bijwerken met één klik: programma's, Store-apps en Windows</li>
-        <li>Zien wat je pc traag maakt, en het met een vinkje oplossen</li>
-        <li>Eerlijk advies over geheugen, SSD of accu: wat het kost en wat het oplevert</li>
-        <li>Er verandert niets zonder dat jij het aanvinkt</li>
-      </ul>
-    </div>
+<section class="held"><div class="raster">
+  <h1>Je pc weer <em>fit</em>.<br>In één klik.</h1>
+  <p class="sub">BitFit werkt bij, ruimt op en versnelt. Met wat er al op je pc staat: Windows Update, Microsoft Store en winget.</p>
+  <p class="telefoon" id="telefoon">BitFit is voor Windows-pc's. Open deze pagina op je pc.</p>
+  <button class="knop" id="kopieer" type="button">Kopieer installatieregel</button>
+  <ol class="stappen">
+    <li><b>1</b>Klik op de knop</li>
+    <li><b>2</b><kbd>Windows</kbd>-toets, typ <strong>Terminal</strong>, <kbd>Enter</kbd></li>
+    <li><b>3</b><kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Enter</kbd>, klik <strong>Ja</strong></li>
+  </ol>
+  <p class="klein">Windows 10 en 11 · gratis updates van BitFit zelf · <code id="regel" hidden>[Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/vitall-it/BitFit/main/installeren.ps1 | iex</code><a href="https://github.com/vitall-it/BitFit/blob/main/installeren.ps1">wat doet de regel?</a></p>
+</div></section>
 
-    <div class="kaart" id="installeren">
-      <h2>Installeren in een minuut</h2>
-      <p class="telefoon" id="telefoon">BitFit is voor Windows-pc's. Open deze pagina op je pc om te installeren.</p>
-      <button class="knop" id="kopieer" type="button">Kopieer installatieregel</button>
-      <ol class="stappen">
-        <li>Klik hierboven op <b>Kopieer installatieregel</b>.</li>
-        <li>Druk op de <kbd>Windows-toets</kbd>, typ <b>Terminal</b> en druk op <kbd>Enter</kbd>.<br><span class="klein">Windows 10: typ <b>Windows PowerShell</b>.</span></li>
-        <li>Druk op <kbd>Ctrl</kbd> + <kbd>V</kbd> en dan op <kbd>Enter</kbd>.</li>
-        <li>Windows vraagt of BitFit wijzigingen mag aanbrengen: klik op <b>Ja</b>. BitFit start en staat daarna op je bureaublad.</li>
-      </ol>
-      <p class="klein" style="margin:4px 0 0">Dit is de regel die je kopieert:</p>
-      <code class="regel" id="regel">[Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/vitall-it/BitFit/main/installeren.ps1 | iex</code>
-      <p class="klein" style="margin:12px 0 0">Voor Windows 10 en 11. Nieuwe versies van BitFit komen er vanzelf bij.</p>
-    </div>
-  </div>
-</section>
+<section class="demo"><div class="raster">
+  <img src="bitfit-demo.gif" alt="BitFit in actie: links vier onderdelen, rechts de updates, bovenin live grafieken van processor, geheugen, schijf en netwerk" width="1413" height="792">
+</div></section>
 
-<section class="scherm">
-  <div class="raster">
-    <figure>
-      <img src="schermafbeelding.png" alt="Het venster van BitFit met links de vier onderdelen en rechts de lijst met updates" width="1413" height="792" loading="lazy">
-      <figcaption>Zo ziet BitFit eruit. Links de vier onderdelen, rechts wat er te doen is. Bovenin zie je hoe je pc ervoor staat.</figcaption>
-    </figure>
-  </div>
-</section>
+<section><div class="raster vier">
+  <div><b>Bijwerken</b><span>Programma's, Store-apps en Windows in één keer. Elke zondag vanzelf.</span></div>
+  <div><b>Opruimen</b><span>Zie wat er staat, hoe groot en hoe oud. Weg ermee.</span></div>
+  <div><b>Versnellen</b><span>Wat je pc afremt, uit met een vinkje. Altijd terug te draaien.</span></div>
+  <div><b>Upgradeadvies</b><span>Loont meer geheugen, een SSD of een accu? Met prijs en winst.</span></div>
+</div></section>
 
-<section class="blok">
-  <div class="raster">
-    <h2>Vier onderdelen, één venster</h2>
-    <p class="leestekst" style="color:var(--grijs);margin:0">Vink per onderdeel aan wat je wilt en klik op <b>Alles starten</b>. BitFit doet het daarna achter elkaar en laat zien hoe ver het is.</p>
-    <div class="vier">
-      <div class="vak"><span class="nr">1</span><h3>Software verwijderen</h3><p>Zie welke programma's je hebt, hoe groot ze zijn en wanneer je ze voor het laatst gebruikte. Ruim op wat weg mag.</p></div>
-      <div class="vak"><span class="nr">2</span><h3>Software bijwerken</h3><p>Programma's, Store-apps, Office en Windows-updates in één keer bijwerken. Desgewenst elke zondag vanzelf.</p></div>
-      <div class="vak"><span class="nr">3</span><h3>Windows versnellen</h3><p>Opstartprogramma's, overbodige bestanden en instellingen die je pc afremmen. Wijzigingen zijn terug te draaien.</p></div>
-      <div class="vak"><span class="nr">4</span><h3>Hardware upgraden</h3><p>Loont meer geheugen, een SSD of een nieuwe accu? Met kosten, verwachte winst en een snelheidstest van je schijven.</p></div>
-    </div>
-  </div>
-</section>
-
-<section class="veilig">
-  <div class="raster">
-    <h2>Veilig, en jij houdt de regie</h2>
-    <ul>
-      <li>Er verandert niets tot jij iets aanvinkt en op Starten klikt.</li>
-      <li>BitFit maakt eerst een herstelpunt van Windows.</li>
-      <li>Wijzigingen bij Windows versnellen kun je terugdraaien.</li>
-      <li>BitFit gebruikt alleen wat al op je pc staat (zoals Windows Update en de Microsoft Store) en installeert zelf geen extra software.</li>
-      <li>Nieuwe versies van BitFit worden alleen geplaatst als de digitale handtekening van VitAll IT klopt.</li>
-      <li>BitFit stuurt geen gegevens over je pc naar VitAll IT. De code is openbaar op <a href="https://github.com/vitall-it/BitFit">GitHub</a>.</li>
-    </ul>
-  </div>
-</section>
-
-<section class="blok">
-  <div class="raster">
-    <h2>Vragen</h2>
-    <details>
-      <summary>Waarom een regel plakken en geen bestand downloaden?</summary>
-      <p>Windows blokkeert op veel pc's gedownloade installatiebestanden die niet door een groot softwarebedrijf zijn ondertekend (Smart App Control). Een regel die je zelf in Terminal plakt, haalt BitFit rechtstreeks op en controleert de digitale handtekening van VitAll IT voordat BitFit wordt geplaatst.</p>
-    </details>
-    <details>
-      <summary>Is het veilig om zo'n regel te plakken?</summary>
-      <p>Plak alleen regels van mensen en bedrijven die je vertrouwt; dat geldt voor elke regel, ook deze. Twijfel je, mail dan naar <a href="mailto:beheer@vitall.nu">CONTACTADRES</a>. Wil je zien wat de regel doet: het installatiescript staat leesbaar op <a href="https://github.com/vitall-it/BitFit/blob/main/installeren.ps1">GitHub</a>.</p>
-    </details>
-    <details>
-      <summary>Waarom vraagt Windows of BitFit wijzigingen mag aanbrengen?</summary>
-      <p>Programma's bijwerken, Windows-updates installeren en een herstelpunt maken kan alleen met beheerdersrechten. BitFit vraagt daarom bij het starten om toestemming.</p>
-    </details>
-    <details>
-      <summary>Werkt BitFit zichzelf bij?</summary>
-      <p>Ja. Bij het starten kijkt BitFit op de achtergrond of er een nieuwe versie is. Is die er, dan staat linksonder in oranje dat BitFit opnieuw moet starten.</p>
-    </details>
-    <details>
-      <summary>Hoe verwijder ik BitFit?</summary>
-      <p>Verwijder de map <code>BitFit</code> in je gebruikersmap en de snelkoppeling BitFit op je bureaublad en in het Startmenu. Open daarna Taakplanner en verwijder de taak "BitFit - software bijwerken (wekelijks)". Logboeken en rapporten staan in <code>Documenten\BitFit</code>.</p>
-    </details>
-  </div>
-</section>
+<section class="veilig"><div class="raster">
+  <div><b>Jij beslist</b><span>Niets verandert tot jij aanvinkt en op Starten klikt.</span></div>
+  <div><b>Veilig terug</b><span>Eerst een herstelpunt van Windows.</span></div>
+  <div><b>Niets extra's</b><span>Geen software die je pc trager maakt.</span></div>
+  <div><b>Ondertekend</b><span>Updates alleen met de handtekening van VitAll IT.</span></div>
+</div></section>
 </main>
 
-<footer class="voet">
-  <div class="raster">
-    <img src="vitall-it-logo.png" alt="VitAll IT">
-    <span>&copy; 2026 VitAll IT</span>
-    <a href="mailto:beheer@vitall.nu">CONTACTADRES</a>
-    <a href="https://github.com/vitall-it/BitFit">BitFit op GitHub</a>
-  </div>
-</footer>
+<footer class="voet"><div class="raster">
+  <span>&copy; 2026 VitAll IT · <a href="mailto:beheer@vitall.nu">CONTACTADRES</a> · <a href="https://github.com/vitall-it/BitFit">GitHub</a></span>
+  <details><summary>BitFit verwijderen?</summary>Verwijder de map <code>BitFit</code> in je gebruikersmap, de snelkoppelingen en in Taakplanner de taak "BitFit - software bijwerken (wekelijks)".</details>
+</div></footer>
 
 <script>
 (function () {
   var regel = document.getElementById('regel').textContent;
   var knop = document.getElementById('kopieer');
   function gelukt() {
-    knop.textContent = 'Gekopieerd! Ga verder met stap 2';
+    knop.textContent = 'Gekopieerd! Nu stap 2';
     knop.classList.add('klaar');
     setTimeout(function () { knop.textContent = 'Kopieer installatieregel'; knop.classList.remove('klaar'); }, 6000);
   }
-  function oudeManier() {
+  function oud() {
     var t = document.createElement('textarea');
-    t.value = regel; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+    t.value = regel; t.style.position = 'fixed'; t.style.opacity = '0';
     document.body.appendChild(t); t.select();
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) {}
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
     document.body.removeChild(t);
-    if (ok) { gelukt(); } else { knop.textContent = 'Selecteer de regel hieronder en kopieer met Ctrl+C'; }
+    if (ok) { gelukt(); } else { prompt('Kopieer deze regel (Ctrl+C):', regel); }
   }
   knop.addEventListener('click', function () {
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(regel).then(gelukt, oudeManier);
-    } else { oudeManier(); }
+    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(regel).then(gelukt, oud); } else { oud(); }
   });
-  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
-    document.getElementById('telefoon').style.display = 'block';
-  }
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) { document.getElementById('telefoon').style.display = 'block'; }
 })();
 </script>
 </body>
