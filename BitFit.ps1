@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.26 (15-12-2026) - VitAll IT
+    BitFit 2.27 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.26'
+$script:versie = '2.27'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -275,7 +275,7 @@ try {
     }
 } catch { }
 function Save-Instellingen {
-    try { ConvertTo-Json -InputObject $script:instellingen | Set-Content -LiteralPath $script:instellingenPad -Encoding UTF8 } catch { }
+    try { ConvertTo-Json -InputObject $script:instellingen -Depth 5 | Set-Content -LiteralPath $script:instellingenPad -Encoding UTF8 } catch { }
 }
 
 function Write-Opstart([string]$Wat) {
@@ -2813,12 +2813,17 @@ function Test-ZoekenUpdates {
             -Toelichting "De lijst met programma's kon niet worden opgehaald ($($wg.Fout)).`r`n`r`nBitFit kan wel alles in een keer laten bijwerken met winget upgrade --all." `
             -Actie $script:actWinget -Data @{ Alles = $true; Naam = 'alle programma''s'; Nieuw = '' } -Gekozen $true
     }
+    $hardnekkigeIds = @()
     foreach ($p in $programmas) {
-        $extra = $(if ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. winget installeert dan de nieuwste versie eroverheen; dat kan geen kwaad. Vink uit als je dat niet wilt." } else { '' })
+        $hn = Get-Hardnekkig $p.Id $p.Nieuw
+        $isHard = ($hn -and [int]$hn.Keer -ge 2)
+        if ($isHard) { $hardnekkigeIds += $p.Id }
+        $extra = $(if ($isHard) { "`r`n`r`nDeze update is al eerder mislukt of deed niets ($([int]$hn.Keer) keer). Daarom staat het vinkje uit. Vaak ligt het aan het programma zelf: het werkt zichzelf bij, of het staat er twee keer. Bijwerken vanuit het programma zelf, of eerst de oude versie verwijderen, lost het meestal op." } elseif ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. winget installeert dan de nieuwste versie eroverheen; dat kan geen kwaad. Vink uit als je dat niet wilt." } else { '' })
         New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
             -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken.$extra" `
-            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Nu = $p.Nu; Onbekend = [bool]$p.Onbekend } -Gekozen $true
+            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Nu = $p.Nu; Onbekend = [bool]$p.Onbekend } -Gekozen (-not $isHard)
     }
+    $programmas = @($programmas | Where-Object { $_.Id -notin $hardnekkigeIds })
 
     # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. De regels staan er
     # altijd, met wanneer het voor het laatst gevraagd is. Minder dan 24 uur geleden: niet aangevinkt.
@@ -2973,14 +2978,20 @@ function Get-ProgrammaMap([string]$Naam) {
 
 function Stop-ProgrammaVoorUpdate([string]$Naam) {
     $herstart = @()
+    $uit = [pscustomobject]@{ Exes = @(); Services = @() }
     $map = Get-ProgrammaMap $Naam
-    if (-not $map) { return $herstart }
+    if (-not $map) { Write-Log "    Map van $Naam niet gevonden; niets gesloten."; return $uit }
     $eigen = @($PID)
-    # Services niet aanraken: die regelt het installatieprogramma zelf
-    try { $eigen += @(Get-CimInstance Win32_Service -Filter 'ProcessId > 0' -ErrorAction Stop | ForEach-Object { [int]$_.ProcessId }) } catch { }
+    # Services uit de map van het programma (zoals de GOG Galaxy-service) netjes stoppen en straks weer starten
+    try {
+        foreach ($sv in @(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object { $_.State -eq 'Running' -and ([string]$_.PathName -replace '"', '') -like "$map\*" })) {
+            try { Stop-Service -Name $sv.Name -Force -ErrorAction Stop; $uit.Services += [string]$sv.Name; Write-Log "    Service gestopt: $($sv.DisplayName)" } catch { Write-Log "    Service $($sv.Name) stoppen lukte niet: $($_.Exception.Message)" }
+        }
+        $eigen += @(Get-CimInstance Win32_Service -Filter 'ProcessId > 0' -ErrorAction Stop | ForEach-Object { [int]$_.ProcessId })
+    } catch { }
     $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         try { $_.Id -notin $eigen -and $_.Path -and $_.Path.StartsWith($map + '\', [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
-    if (-not $procs.Count) { return $herstart }
+    if (-not $procs.Count) { return $uit }
     Write-Log "    Nog actief in $($map): $((@($procs | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ')"
     foreach ($p in $procs) {
         try {
@@ -2999,7 +3010,37 @@ function Stop-ProgrammaVoorUpdate([string]$Naam) {
     while ((Get-Date) -lt $eind -and @($procs | Where-Object { -not $_.HasExited }).Count) { Wait-Even 0.5; foreach ($p in $procs) { try { $p.Refresh() } catch { } } }
     $open = @($procs | Where-Object { -not $_.HasExited })
     if ($open.Count) { Write-Log "    Nog open (niet geforceerd, er kan werk in staan): $((@($open | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ')" }
-    return $herstart
+    $uit.Exes = $herstart
+    return $uit
+}
+
+# Versies van een programma zoals Windows ze kent (Apps en onderdelen), om te zien of er twee naast elkaar staan
+function Get-ArpVersies([string]$Naam) {
+    $sleutels = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $kort = ($Naam -replace '\s+\d+(\.\d+)*$', '')
+    @(Get-ItemProperty $sleutels -ErrorAction SilentlyContinue | Where-Object { [string]$_.DisplayName -like "$kort*" } |
+        ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)".Trim() } | Select-Object -Unique)
+}
+
+# Updates die steeds mislukken of niets doen: onthouden, zodat ze niet elke keer weer aangevinkt staan
+function Get-Hardnekkig([string]$Id, [string]$Nieuw) {
+    try {
+        $h = $script:instellingen['Hardnekkig']
+        if (-not $h) { return $null }
+        $w = $(if ($h -is [hashtable]) { $h[$Id] } else { $p = $h.PSObject.Properties[$Id]; if ($p) { $p.Value } else { $null } })
+        if ($w -and [string]$w.Nieuw -eq $Nieuw) { return $w }
+    } catch { }
+    return $null
+}
+function Add-Hardnekkig([string]$Id, [string]$Nieuw, [bool]$Meteen) {
+    $h = @{}
+    try { $oud = $script:instellingen['Hardnekkig']; if ($oud -is [hashtable]) { $h = $oud } elseif ($oud) { foreach ($p in $oud.PSObject.Properties) { $h[$p.Name] = $p.Value } } } catch { }
+    $vorig = $h[$Id]
+    $keer = $(if ($vorig -and [string]$vorig.Nieuw -eq $Nieuw) { [int]$vorig.Keer + 1 } else { 1 })
+    if ($Meteen) { $keer = [Math]::Max($keer, 2) }
+    $h[$Id] = [pscustomobject]@{ Nieuw = $Nieuw; Keer = $keer }
+    $script:instellingen['Hardnekkig'] = $h
+    Save-Instellingen
 }
 
 $script:actWinget = {
@@ -3013,8 +3054,8 @@ $script:actWinget = {
         if ($d.Bron) { $arg += " --source $($d.Bron)" }
         if ($d.Onbekend) { $arg += ' --include-unknown' }
     }
-    $herstart = @()
-    if (-not $d.Alles) { try { $herstart = @(Stop-ProgrammaVoorUpdate $d.Naam) } catch { Write-Log "    Programma sluiten: $($_.Exception.Message)" } }
+    $gestopt = [pscustomobject]@{ Exes = @(); Services = @() }
+    if (-not $d.Alles) { try { $gestopt = Stop-ProgrammaVoorUpdate $d.Naam } catch { Write-Log "    Programma sluiten: $($_.Exception.Message)" } }
     $uitBestand = Join-Path $env:TEMP ('bitfit-winget-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
     Set-Status 'winget starten...'
     $p = Start-Process -FilePath $wg -ArgumentList $arg -WindowStyle Hidden -PassThru -RedirectStandardOutput $uitBestand
@@ -3032,7 +3073,8 @@ $script:actWinget = {
     }
     $code = $p.ExitCode
     # Wat op de achtergrond draaide weer starten (als het bestand er na het bijwerken nog is)
-    foreach ($exe in $herstart) {
+    foreach ($sv in @($gestopt.Services)) { try { Start-Service -Name $sv -ErrorAction Stop; Write-Log "    Service weer gestart: $sv" } catch { } }
+    foreach ($exe in @($gestopt.Exes)) {
         # Via Verkenner starten, zodat het weer als gewone gebruiker draait (niet als beheerder, zoals BitFit)
         if (Test-Path -LiteralPath $exe) { try { Start-Process -FilePath explorer.exe -ArgumentList "`"$exe`"" -ErrorAction Stop; Write-Log "    Weer gestart: $(Split-Path -Leaf $exe)" } catch { } }
     }
@@ -3061,6 +3103,7 @@ $script:actWinget = {
             default { '' }
         }
         $reden = @($uitvoer | Where-Object { $_ -match 'exit code|afsluitcode|failed|mislukt|error|fout' } | Select-Object -Last 1)
+        if ($d.Id) { Add-Hardnekkig $d.Id $d.Nieuw $false }
         $tekst = "winget gaf foutcode $hex."
         if ($uitleg) { $tekst += " $uitleg" }
         if ($reden.Count) { $tekst += " (winget: $($reden[0]))" }
@@ -3077,8 +3120,14 @@ $script:actWinget = {
             if ($x.Count) { [string]$x[0].InstalledVersion } else { '' }
         }
         $na = [string](@($na)[0])
-        if ($na -and $d.Nu -and $d.Nu -ne 'onbekend' -and $na -eq $d.Nu) {
-            throw "winget meldde dat het gelukt is, maar er staat nog steeds versie $na. Het installatieprogramma heeft de oude versie niet vervangen; soms zet het de nieuwe ernaast. Kijk bij Software verwijderen of het programma twee keer in de lijst staat, en verwijder dan de oude versie."
+        $nietVeranderd = ($na -and $d.Nu -and $d.Nu -ne 'onbekend' -and $na -eq $d.Nu)
+        $onzichtbaar = ($na -eq 'Unknown')
+        if ($nietVeranderd -or $onzichtbaar) {
+            Add-Hardnekkig $d.Id $d.Nieuw $true
+            $arp = @(Get-ArpVersies $d.Naam)
+            $inWindows = $(if ($arp.Count) { " Windows kent: $($arp -join '; ')." } else { '' })
+            $begin = $(if ($onzichtbaar) { 'winget meldde dat het gelukt is, maar kan daarna niet zien welke versie er staat.' } else { "winget meldde dat het gelukt is, maar er staat nog steeds versie $na." })
+            throw "$begin$inWindows Staat het programma er twee keer, verwijder dan de oude versie bij Software verwijderen. BitFit vinkt deze update niet meer vanzelf aan zolang winget dezelfde versie aanbiedt."
         }
         if ($na) { return "Bijgewerkt naar $na." }
     } catch {
@@ -3797,7 +3846,8 @@ function Test-UpdateZoeken {
             try {
                 Install-BitFitUpdate $res
                 $script:updateGeplaatst = $res.Versie
-                $script:updateLink.Text = "Versie $($res.Versie) staat klaar: herstart BitFit"
+                $script:updateLink.Text = "BitFit $($res.Versie) beschikbaar`r`nHerstart BitFit"
+                try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
                 if (-not $script:updateLink.Visible) {
                     $script:updateLink.Visible = $true
                     $script:zijOnder.Height += $script:updateLink.Height
@@ -4457,6 +4507,7 @@ $zijOnder.Controls.Add($script:weekVink)
 $zijOnder.Controls.Add($alleenBestaand)
 $zijOnder.Controls.Add($script:versieStatus)
 $zijOnder.Controls.Add($script:updateLink)
+$versieRij.SendToBack()   # de versieregel helemaal onderaan; de oranje melding erboven
 
 # Herstelpunten staan niet in een gewone map: Windows bewaart ze in een beveiligde systeemmap.
 # Daarom een overzicht, met de mogelijkheid Systeemherstel te openen.

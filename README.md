@@ -20,4 +20,4 @@ BitFit staat daarna op het bureaublad en in het Startmenu, en werkt zichzelf aut
 BitFit gebruikt alleen wat al op de pc staat (Windows, winget, Microsoft Store, Windows Update) en installeert geen extra software.
 Nieuwe versies van BitFit worden alleen geplaatst als de digitale handtekening van VitAll IT klopt.
 
-Huidige versie: 2.26 (15-12-2026)
+Huidige versie: 2.27 (15-12-2026)
