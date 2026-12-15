@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.33 (15-12-2026) - VitAll IT
+    BitFit 2.34 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.33'
+$script:versie = '2.34'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1728,6 +1728,109 @@ $openInstelling = { param($d) Start-Process $d.Uri }
 $openVerkenner  = { param($d) if ($d.Selecteer) { Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $d.Selecteer) } else { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $d.Map) } }
 $openTaakbeheer = { param($d) Start-Process taskmgr.exe }
 
+# --- hulp voor het hardware-advies
+function Get-KortMerk([string]$Merk) {
+    switch -Regex ($Merk) {
+        'ASUS'                 { return 'ASUS' }
+        'Micro-Star|^MSI'      { return 'MSI' }
+        'Hewlett|^HP'          { return 'HP' }
+        'LENOVO'               { return 'Lenovo' }
+        'Dell'                 { return 'Dell' }
+        'Acer'                 { return 'Acer' }
+        'Gigabyte'             { return 'Gigabyte' }
+        'ASRock'               { return 'ASRock' }
+        'Microsoft'            { return 'Microsoft Surface' }
+        'Samsung'              { return 'Samsung' }
+        default                { return ($Merk -replace '\s*(Inc\.?|Co\.?,?\s*Ltd\.?|Corporation|Corp\.?|International|COMPUTER)\b', '').Trim(' ,.') }
+    }
+}
+function Get-YoutubeLink([string]$Zoek) { 'https://www.youtube.com/results?search_query=' + [uri]::EscapeDataString($Zoek) }
+
+# Geheugen precies beschrijven: type, vorm, snelheid, sloten, maximum en wat je moet kopen
+function Get-GeheugenAdvies($Modules, [bool]$Laptop, [double]$RamGB) {
+    $typeNaam = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 27 = 'LPDDR'; 28 = 'LPDDR2'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }
+    $mods = @($Modules)
+    $codes = @($mods | ForEach-Object { $(if ([int]$_.SMBIOSMemoryType) { [int]$_.SMBIOSMemoryType } else { [int]$_.MemoryType }) } | Where-Object { $typeNaam.ContainsKey($_) } | Select-Object -Unique)
+    $type = $(if ($codes.Count) { $typeNaam[[int]$codes[0]] } else { '' })
+    $mhz = [int](@($mods | ForEach-Object { [int]$_.Speed }) | Measure-Object -Maximum).Maximum
+    $volt = [int](@($mods | ForEach-Object { [int]$_.ConfiguredVoltage }) | Measure-Object -Maximum).Maximum
+    if ($type -eq 'DDR3' -and $volt -gt 0 -and $volt -le 1350) { $type = 'DDR3L' }
+    $isVast = {
+        param($m)
+        ($type -like 'LPDDR*') -or ("$($m.DeviceLocator) $($m.BankLabel)" -match 'On ?board|Soldered|Onboard|BGA') -or
+        ($Laptop -and [int]$m.FormFactor -notin 8, 12, 0)
+    }
+    $vast = @($mods | Where-Object { & $isVast $_ })
+    $los  = @($mods | Where-Object { -not (& $isVast $_) })
+    $vorm = $(if (@($los | Where-Object { [int]$_.FormFactor -eq 8 }).Count) { 'DIMM' } elseif ($los.Count -eq 0 -and $vast.Count) { '' } elseif ($los.Count -or $Laptop) { 'SO-DIMM' } else { 'DIMM' })
+    # Vast geheugen met een leeg slot ernaast: in dat slot past een SO-DIMM van het gewone type (LPDDR bestaat niet los)
+    $vormKoop = $(if ($vorm) { $vorm } else { 'SO-DIMM' })
+    $sloten = 0; $maxGB = 0
+    try {
+        foreach ($a in @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Where-Object { [int]$_.Use -in 0, 3 })) {
+            $sloten += [int]$a.MemoryDevices
+            $kb = [double]$(if ($a.MaxCapacityEx) { $a.MaxCapacityEx } else { $a.MaxCapacity }); $maxGB += [Math]::Round($kb / 1MB)
+        }
+    } catch { }
+    if ($sloten -lt $mods.Count) { $sloten = $mods.Count }
+    $vrij = $(if ($type -like 'LPDDR*') { 0 } else { [Math]::Max(0, $sloten - $mods.Count) })
+    $pc = $(switch -Regex ($type) { '^DDR3' { 'PC3' } '^DDR4' { 'PC4' } '^DDR5' { 'PC5' } default { '' } })
+    $snel = '{0}{1}' -f $(if ($mhz) { ", $mhz MHz" } else { '' }), $(if ($pc -and $mhz) { " ($pc-$([Math]::Floor($mhz * 8 / 100) * 100))" } else { '' })
+    $naam = ('{0} {1}{2}' -f $type, $vorm, $snel).Trim() -replace '\s+,', ','
+    $naamKoop = ('{0} {1}{2}' -f ($type -replace '^LP', ''), $vormKoop, $snel).Trim()
+    $groottes = @($mods | ForEach-Object { "$([Math]::Round([double]$_.Capacity / 1GB)) GB" })
+    $nu = "Nu: " + ($groottes -join ' + ') + " $naam" + $(if ($vast.Count -eq $mods.Count -and $mods.Count) { ', vastgesoldeerd op het moederbord' } elseif ($vast.Count) { " ($($vast.Count) vastgesoldeerd)" } else { '' }) + '.'
+    $past = $(if ($los.Count -eq 0 -and $vrij -eq 0) { 'Er zijn geen geheugensloten.' } else { "Sloten: $sloten, waarvan $vrij vrij." + $(if ($maxGB -gt 0) { " Er past maximaal $maxGB GB in, volgens de BIOS (de fabrikant noemt soms minder)." } else { '' }) })
+    $r = [ordered]@{ Type = $type; Naam = $naam; Sloten = $sloten; Vrij = $vrij; MaxGB = $maxGB; Kan = $true; Koop = ''; Totaal = 0; Tekst = "$nu`r`n$past" }
+    if (-not $type) {
+        $r.Kan = $null
+        $r.Tekst += "`r`nHet geheugentype kon BitFit niet lezen. Zoek het typenummer op bij de fabrikant of in de geheugenadviseur van Crucial."
+        return [pscustomobject]$r
+    }
+    $doel = $(if ($RamGB -lt 15) { 16 } elseif ($RamGB -lt 31) { 32 } else { 0 })
+    if ($maxGB -gt 0 -and $doel -gt $maxGB) { $doel = $maxGB }
+    $vastGB = [double](@($vast | ForEach-Object { [double]$_.Capacity / 1GB }) | Measure-Object -Sum).Sum
+    $standaard = @(4, 8, 16, 32, 48, 64)
+    if ($los.Count -eq 0 -and $vrij -eq 0) {
+        $r.Kan = $false
+        $r.Tekst += "`r`nUitbreiden kan niet: al het geheugen zit vast op het moederbord en er is geen vrij slot."
+        return [pscustomobject]$r
+    }
+    if ($doel -le [Math]::Round($RamGB)) { $r.Tekst += "`r`n$([Math]::Round($RamGB)) GB is genoeg; meer is niet nodig."; return [pscustomobject]$r }
+    $nodig = $doel - $RamGB
+    if ($vrij -gt 0) {
+        $s = $(if ($los.Count) { [Math]::Round([double]$los[0].Capacity / 1GB) } else { 0 })
+        if ($s -gt 0 -and $s * $vrij -ge $nodig) { $n = [Math]::Min($vrij, [Math]::Ceiling($nodig / $s)); $m = $s }
+        else { $m = @($standaard | Where-Object { $_ * $vrij -ge $nodig } | Select-Object -First 1)[0]; if (-not $m) { $m = 64 }; $n = [Math]::Min($vrij, [Math]::Ceiling($nodig / $m)) }
+        $r.Totaal = [Math]::Round($RamGB + $n * $m)
+        $r.Koop = "$n x $m GB $naamKoop erbij in het vrije slot" + $(if ($n -gt 1) { 'en' } else { '' })
+    } else {
+        $per = @($standaard | Where-Object { $_ * $los.Count + $vastGB -ge $doel } | Select-Object -First 1)[0]; if (-not $per) { $per = 64 }
+        $r.Totaal = [Math]::Round($vastGB + $per * $los.Count)
+        $r.Koop = "$($los.Count) x $per GB $naamKoop, in plaats van wat er nu in $(if ($los.Count -gt 1) { 'de sloten' } else { 'het slot' }) zit"
+    }
+    $r.Tekst += "`r`nKoop: $($r.Koop). Daarna heb je $($r.Totaal) GB." + $(if ($vast.Count -and $los.Count -eq 0) { ' Een even groot module als het vaste geheugen houdt de snelheid het best (dual channel).' } elseif ($r.Koop -match 'erbij') { ' Neem dezelfde snelheid als wat erin zit; twee gelijke modules werken het snelst (dual channel).' } else { '' })
+    return [pscustomobject]$r
+}
+
+# BIOS/firmware: biedt Windows Update een nieuwere aan? Fabrikanten (ASUS, Lenovo, HP, Dell, Surface)
+# leveren BIOS-updates meestal ook via Windows Update. Hergebruikt de zoekactie van Software bijwerken.
+$script:blokZoekFirmware = {
+    $ErrorActionPreference = 'Stop'
+    $z = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+    $z.Online = $true
+    $res = $z.Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
+    @($res.Updates | Where-Object { [string]$_.DriverClass -eq 'Firmware' -or [string]$_.Title -match 'Firmware|BIOS|UEFI' } | ForEach-Object { [string]$_.Title })
+}
+function Get-FirmwareUpdates {
+    $bw = $script:modBijwerken
+    if ($bw -and $bw.Gescand) {
+        return [pscustomobject]@{ Ok = $true; Titels = @($bw.Taken | Where-Object { $_.Data -and $_.Data.Soort -eq 'firmware' } | ForEach-Object { [string]$_.Data.Titel }) }
+    }
+    try { return [pscustomobject]@{ Ok = $true; Titels = @(Invoke-OpAchtergrond -MaxMinuten 3 -Blok $script:blokZoekFirmware | Where-Object { $_ }) } }
+    catch { Write-Log "BIOS zoeken via Windows Update: $($_.Exception.Message)"; return [pscustomobject]@{ Ok = $false; Titels = @() } }
+}
+
 # ================================================================== analyse
 function Invoke-Analyse {
     $script:modVersnellen.Taken.Clear()
@@ -2170,10 +2273,28 @@ function Invoke-Analyse {
             "Het moederbord bepaalt wat je kunt uitbreiden: hoeveel geheugen, welke SSD-aansluitingen (NVMe en welke generatie) en welke processors passen. Alleen het moederbord vervangen loont bijna nooit: meestal moeten processor en geheugen dan ook nieuw, en dan is een nieuwe pc vaak voordeliger."
         })
         $maxTekst = $(if ($maxGB) { " Volgens Windows kan het moederbord maximaal $maxGB GB geheugen aan (die waarde is niet altijd juist; kijk ook bij de fabrikant)." } else { '' })
-        $biosAdvies = $(if ($biosOud) { "`r`n`r`nDe BIOS is ouder dan drie jaar. Kijk op de website van $(([string]$bord.Manufacturer).Trim()) of er een nieuwere is: die lost vaak stabiliteits- en beveiligingsproblemen op. Een BIOS-update installeert BitFit niet; doe die alleen met de stekker erin en volg de instructies van de fabrikant precies." } else { '' })
-        Add-Suggestie -Categorie 'Hardware' -Titel ("Moederbord: {0}" -f $(if ($bordNaam) { $bordNaam } else { $merkModel })) -Impact $(if ($biosOud) { 'Klein' } else { 'Geen' }) -Kosten '' `
-            -Verdict $(if ($isLaptopPc) { 'Niet te vervangen' } elseif ($biosOud) { 'BIOS nakijken' } else { 'Niet zinvol' }) -Volgorde 10 `
-            -Toelichting ("{0}{1}`r`n`r`n{2}{3}" -f $bordUitleg, $maxTekst, $biosTekst, $biosAdvies)
+        Set-Status 'Zoeken naar een nieuwere BIOS...' 89
+        $fw = Get-FirmwareUpdates
+        $kortMerk = Get-KortMerk ([string]$cs.Manufacturer)
+        $site = $(switch ($kortMerk) { 'ASUS' { 'asus.com' } 'MSI' { 'msi.com' } 'HP' { 'support.hp.com' } 'Lenovo' { 'pcsupport.lenovo.com' } 'Dell' { 'dell.com' } 'Acer' { 'acer.com' } 'Gigabyte' { 'gigabyte.com' } 'ASRock' { 'asrock.com' } 'Microsoft Surface' { 'microsoft.com' } default { '' } })
+        $model = $(if ($isLaptopPc) { ([string]$cs.Model).Trim() -replace '_.*$', '' } else { ([string]$bord.Product).Trim() })
+        $biosZoek = 'https://www.google.com/search?q=' + [uri]::EscapeDataString(("$kortMerk $model BIOS download" + $(if ($site) { " site:$site" } else { '' })))
+        if (@($fw.Titels).Count) {
+            $fwTekst = "Windows Update heeft een nieuwere BIOS/firmware voor deze pc:`r`n  " + (@($fw.Titels) -join "`r`n  ") + "`r`nInstalleer die zelf via Windows Update > Geavanceerde opties > Optionele updates, met de lader aangesloten. BitFit installeert geen BIOS: valt de stroom uit tijdens een BIOS-update, dan start de pc soms niet meer op."
+            $fwVerdict = 'BIOS bijwerken'; $fwOpen = @{ Uri = 'ms-settings:windowsupdate-optionalupdates' }; $fwKnop = 'Optionele updates'
+        } elseif ($fw.Ok) {
+            $fwTekst = "Windows Update biedt geen nieuwere BIOS aan. $kortMerk zet BIOS-updates meestal ook in Windows Update, maar niet altijd" + $(if ($biosOud) { '; omdat deze BIOS ouder is dan drie jaar, is het de moeite waard om op de website van de fabrikant te kijken.' } else { '. Wil je het zeker weten, kijk dan op de website van de fabrikant.' })
+            $fwVerdict = $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }); $fwOpen = @{ Uri = $biosZoek }; $fwKnop = 'BIOS opzoeken'
+        } else {
+            $fwTekst = 'Windows Update kon BitFit nu niet vragen of er een nieuwere BIOS is. Kijk op de website van de fabrikant.'
+            $fwVerdict = $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }); $fwOpen = @{ Uri = $biosZoek }; $fwKnop = 'BIOS opzoeken'
+        }
+        Write-Log ("BIOS: {0}; nieuwere via Windows Update: {1}" -f $biosTekst, $(if (@($fw.Titels).Count) { @($fw.Titels) -join '; ' } elseif ($fw.Ok) { 'geen' } else { 'zoeken mislukt' }))
+        # Een moederbord of BIOS maakt de pc niet sneller: snelheidswinst altijd 'Geen'
+        Add-Suggestie -Categorie 'Hardware' -Titel ("Moederbord: {0}" -f $(if ($bordNaam) { $bordNaam } else { $merkModel })) -Impact 'Geen' -Kosten '' `
+            -Verdict $fwVerdict -Volgorde 10 -TitelRood:(@($fw.Titels).Count -gt 0) `
+            -Toelichting ("{0}`r`n`r`n{1}`r`n{2}" -f $bordUitleg, $biosTekst, $fwTekst) `
+            -Openen $openInstelling -Data $fwOpen -OpenenTekst $fwKnop
     } catch { }
 
     # --- 1. Geheugen
@@ -2183,7 +2304,9 @@ function Invoke-Analyse {
         $pm = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
         $commitGB = [Math]::Round([double]$pm.CommittedBytes / 1GB, 1)
     } catch { }
-    $kanGeheugen = "Volgens Windows: $($modules.Count) geheugenmodule(s) en $sloten sloten. Daaruit is niet zeker af te leiden of je het geheugen kunt uitbreiden: bij veel dunne laptops zit het vastgesoldeerd en kan het niet. Controleer het typenummer ($merkModel) bij de fabrikant of met de geheugenadviseur van Crucial voor je iets koopt."
+    $ga = Get-GeheugenAdvies $modules $isLaptopPc $ramGB
+    Write-Log ("Geheugen: {0}" -f ($ga.Tekst -replace "`r`n", ' '))
+    $kanGeheugen = $ga.Tekst + $(if ($ga.Kan -ne $false) { "`r`nControleer het voor je koopt bij de fabrikant ($(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '')) of met de geheugenadviseur van Crucial." } else { '' })
     $druk = $(if ($commitGB) { "Vastgelegd geheugen (wat programma's nu samen nodig hebben): $commitGB GB van $ramGB GB." } else { '' })
     if ($ramGB -lt 7.5) {
         $gImpact = 'Hoog'; $gVerdict = 'Goed, als uitbreiden kan'
@@ -2198,10 +2321,27 @@ function Invoke-Analyse {
         $gImpact = 'Geen'; $gVerdict = 'Niet zinvol'
         $gWaarom = "$ramGB GB is ruim voldoende voor normaal gebruik."
     }
-    Add-Suggestie -Categorie 'Hardware' -Titel ("Meer geheugen (nu {0} GB)" -f $ramGB) -Impact $gImpact -Kosten 'prijs wisselt sterk' -Verdict $gVerdict -Volgorde 40 `
-        -Toelichting ("{0} {1}`r`n`r`nWat je merkt: meer tabbladen en programma's tegelijk open zonder dat de pc gaat haperen. Een enkel programma wordt er niet sneller van.`r`n`r`nKan het? {2}`r`n`r`nKosten: geheugen (DDR4 en DDR5) is sinds 2025 fors duurder geworden. Reken voor 8 tot 16 GB op enkele tientallen tot ruim honderd euro, plus eventueel montage. {3}" -f $gWaarom, $druk, $kanGeheugen, $prijsNoot) `
-        -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
-    $advies += @{ Naam = 'Meer geheugen'; Impact = $gImpact; Verdict = $gVerdict }
+    $gKosten = 'prijs wisselt sterk'
+    if ($ga.Kan -eq $false) {
+        # Vastgesoldeerd: geen upgrade mogelijk, dus ook geen snelheidswinst te halen
+        $gImpact = 'Geen'; $gVerdict = 'Niet uit te breiden'; $gKosten = ''
+        $gWaarom = "$gWaarom Uitbreiden kan bij deze pc niet."
+    } elseif ($ga.Kan -and $ga.Totaal) {
+        $gVerdict = $gVerdict -replace ', als uitbreiden kan', ''
+    }
+    $gVideo = $(if ($isLaptopPc) { "$(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '') RAM upgrade" } else { "how to install $($ga.Type) RAM desktop" })
+    $gTitel = $(if ($ga.Totaal) { "Meer geheugen (nu {0} GB, kan naar {1} GB)" -f $ramGB, $ga.Totaal } else { "Meer geheugen (nu {0} GB)" -f $ramGB })
+    $gKosten2 = $(if ($gKosten) { "`r`n`r`nKosten: geheugen (DDR4 en DDR5) is sinds 2025 fors duurder geworden. Reken voor 8 tot 16 GB op enkele tientallen tot ruim honderd euro, plus eventueel montage. $prijsNoot" } else { '' })
+    $gToel = "{0} {1}`r`n`r`nWat je merkt: meer tabbladen en programma's tegelijk open zonder dat de pc gaat haperen. Een enkel programma wordt er niet sneller van.`r`n`r`n{2}{3}" -f $gWaarom, $druk, $kanGeheugen, $gKosten2
+    if ($ga.Kan -ne $false -and $gImpact -ne 'Geen') {
+        Add-Suggestie -Categorie 'Hardware' -Titel $gTitel -Impact $gImpact -Kosten $gKosten -Verdict $gVerdict -Volgorde 40 `
+            -Toelichting ($gToel + "`r`n`r`nDe knop Uitlegvideo zoekt op YouTube hoe je het geheugen bij deze pc vervangt.") `
+            -Openen $openInstelling -Data @{ Uri = (Get-YoutubeLink $gVideo) } -OpenenTekst 'Uitlegvideo (YouTube)'
+    } else {
+        Add-Suggestie -Categorie 'Hardware' -Titel $gTitel -Impact $gImpact -Kosten $gKosten -Verdict $gVerdict -Volgorde 40 `
+            -Toelichting $gToel -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
+    }
+    $advies += @{ Naam = 'Meer geheugen'; Impact = $gImpact; Verdict = $gVerdict; Koop = $(if ($ga.Totaal) { "$($ga.Koop) (dan $($ga.Totaal) GB)" } else { '' }) }
 
     # --- 2. SSD
     $bus = $(if ($sysDisk) { [string]$sysDisk.BusType } else { '' })
@@ -2226,7 +2366,9 @@ function Invoke-Analyse {
     }
     Add-Suggestie -Categorie 'Hardware' -Titel 'Meer opslag: nieuwe of grotere SSD' -Impact $sImpact -Kosten 'ca. € 65-200 (1 TB)' -Verdict $sVerdict -Volgorde 50 `
         -Toelichting ("{0}`r`n`r`nWat je merkt: opstarten, programma's openen en bestanden zoeken. Op een pc die al een SSD heeft, verandert er weinig.`r`n`r`nKosten: een 1 TB NVMe-SSD kost ongeveer € 65 tot € 200, plus eventueel montage en het overzetten van Windows. {1}" -f $sTekst, $prijsNoot) `
-        -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
+        -Openen $(if ($sImpact -ne 'Geen') { $openInstelling } else { $openTaakbeheer }) `
+        -Data $(if ($sImpact -ne 'Geen') { @{ Uri = (Get-YoutubeLink $(if ($isLaptopPc) { "$(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '') SSD upgrade" } else { 'how to install NVMe SSD desktop and clone Windows' })) } } else { $null }) `
+        -OpenenTekst $(if ($sImpact -ne 'Geen') { 'Uitlegvideo (YouTube)' } else { 'Taakbeheer openen' })
     $advies += @{ Naam = 'SSD'; Impact = $sImpact; Verdict = $sVerdict }
 
     # --- Schijfgezondheid (SMART-gegevens die de schijf zelf bijhoudt)
@@ -2452,7 +2594,9 @@ function Invoke-Analyse {
     $regels = @(); $n = 0
     foreach ($a in $volg) { $n++; $regels += ('{0}. {1}: snelheidswinst {2}, kosten-baten {3}' -f $n, $a.Naam, $a.Impact.ToLower(), $a.Verdict.ToLower()) }
     $beste = $volg[0]
-    if ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen') {
+    if ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen' -and $beste.Koop) {
+        $zin = "De beste investering voor de snelheid is meer geheugen: $($beste.Koop)."
+    } elseif ($rangImpact[$beste.Impact] -ge 2 -and $beste.Naam -eq 'Meer geheugen') {
         $zin = 'Voor de snelheid levert meer geheugen het meeste op, maar alleen als het uit te breiden is. Kan dat niet, dan maakt geen enkele upgrade deze pc merkbaar sneller.'
     } elseif ($rangImpact[$beste.Impact] -ge 2) {
         $zin = "De beste investering voor de snelheid is: $($beste.Naam.ToLower())."
