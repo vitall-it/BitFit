@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.18 (13-12-2026) - VitAll IT
+    BitFit 2.19 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,8 +20,8 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.18'
-$script:versieDatum = '13-12-2026'
+$script:versie = '2.19'
+$script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -310,6 +310,7 @@ $script:kMiddel      = [System.Drawing.Color]::DarkOrange
 $script:kGrijs       = [System.Drawing.Color]::Gray
 $script:kGroen       = [System.Drawing.Color]::ForestGreen
 $script:kWit         = [System.Drawing.Color]::White
+$script:kLichtblauw  = [System.Drawing.Color]::FromArgb(94, 199, 242)
 $script:kUit         = Get-Kleur '#C9D2DC'
 $script:kUitTekst    = Get-Kleur '#6B7686'
 $script:wachtendeStart = $null
@@ -562,7 +563,7 @@ function Update-Tellers {
 function Get-ZijStatus($Module) {
     if ($script:uitvoeren -and $script:huidigeTaak -and $script:huidigeTaak.Module -eq $Module) { return 'Bezig...' }
     if ($Module.Scannen) { return 'Bezig met zoeken...' }
-    if (-not $Module.Gescand) { return 'Nog niet bekeken' }
+    if (-not $Module.Gescand) { return $(if ($Module.Sleutel -in 'versnellen', 'hardware') { 'Klik om te bekijken' } else { 'Nog niet bekeken' }) }
     if ($Module.Sleutel -eq 'hardware') {
         $n = Get-UpgradeAantal
         return $(if ($n -eq 1) { '1 upgrade-advies' } elseif ($n) { "$n upgrade-adviezen" } else { 'geen upgrade nodig' })
@@ -2144,18 +2145,37 @@ function Invoke-Analyse {
 
     # --- 3. Accu (alleen bij een laptop)
     if ($accu) {
-        $ontwerp = $null; $vol = $null
-        try {
-            $ontwerp = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop)[0].DesignedCapacity)
-            $vol = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop)[0].FullChargedCapacity)
-        } catch { }
+        $ontwerp = $null; $vol = $null; $cycli = $null
+        $rap = $vw.Accu
+        if ($rap -and $rap.Ontwerp -gt 0 -and $rap.Vol -gt 0) {
+            # Uit het accurapport van Windows
+            $ontwerp = [double]$rap.Ontwerp; $vol = [double]$rap.Vol
+            if ($rap.Cycli -gt 0) { $cycli = [int]$rap.Cycli }
+        } else {
+            try {
+                $ontwerp = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop)[0].DesignedCapacity)
+                $vol = [double](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop)[0].FullChargedCapacity)
+            } catch { }
+            try { $cycli = [int](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction Stop)[0].CycleCount) } catch { }
+        }
         $pctOver = $(if ($ontwerp -gt 0 -and $null -ne $vol) { [Math]::Round($vol / $ontwerp * 100) } else { $null })
-        $cycli = $null
-        try { $cycli = [int](@(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction Stop)[0].CycleCount) } catch { }
         $leeg = ($accu.EstimatedChargeRemaining -le 5 -and $accu.BatteryStatus -eq 2)
         $staat = $(if ($null -ne $pctOver) { "De accu kan nog $pctOver% van de oorspronkelijke lading vasthouden." } else { 'Hoeveel de accu nog kan vasthouden, kon BitFit niet lezen.' })
         if ($leeg) { $staat = 'Wat Windows over de capaciteit meldt, is bij een accu die niet laadt niet betrouwbaar.' }
         if ($cycli -gt 0) { $staat += " Laadcycli tot nu toe: $cycli." }
+        # Extra gegevens uit het accurapport
+        $rapTekst = ''
+        if ($rap) {
+            $regels = @()
+            if ($rap.Id) { $regels += "Typenummer: $($rap.Id)" + $(if ($rap.Fabrikant) { " ($($rap.Fabrikant))" } else { '' }) + $(if ($rap.Chemie) { ", $($rap.Chemie)" } else { '' }) }
+            if ($rap.Ontwerp -gt 0 -and $rap.Vol -gt 0) { $regels += ("Capaciteit: nu {0:N0} mWh van oorspronkelijk {1:N0} mWh ({2}%)" -f $rap.Vol, $rap.Ontwerp, [Math]::Round($rap.Vol / $rap.Ontwerp * 100)) }
+            if ($rap.Oud -and $null -ne $pctOver) {
+                $verschil = $rap.Oud.Pct - $pctOver
+                $regels += $(if ($verschil -ge 3) { "Verloop: op $($rap.Oud.Datum) nog $($rap.Oud.Pct)%, nu $pctOver% (in die tijd $verschil procentpunt gezakt)" } else { "Verloop: op $($rap.Oud.Datum) $($rap.Oud.Pct)%, nu $pctOver%: nauwelijks veranderd" })
+            }
+            if ($rap.Aantal -gt 1) { $regels += "Deze laptop heeft $($rap.Aantal) accu's; BitFit toont de eerste." }
+            if ($regels.Count) { $rapTekst = "`r`n`r`nUit het accurapport van Windows:`r`n- " + ($regels -join "`r`n- ") }
+        }
         if ($leeg) {
             $aImpact = 'Klein'; $aVerdict = 'Goed'
             $aTekst = "De accu staat op $($accu.EstimatedChargeRemaining)% terwijl de laptop aan de lader hangt: hij laadt niet en lijkt defect. $staat`r`n`r`nSnelheid: sommige laptops remmen de processor af als de accu niet kan bijspringen bij piekbelasting. Of dat bij deze laptop gebeurt, kan BitFit niet meten; reken op weinig tot matig verschil.`r`n`r`nDe grootste winst zit ergens anders: zonder werkende accu gaat de laptop direct uit als de stekker eruit gaat, ook midden in een update. Firmware- en BIOS-updates hebben bovendien een werkende accu nodig."
@@ -2166,8 +2186,9 @@ function Invoke-Analyse {
             $aImpact = 'Geen'; $aVerdict = 'Niet nodig'
             $aTekst = "$staat Een nieuwe accu maakt de laptop niet sneller."
         }
-        Add-Suggestie -Categorie 'Hardware' -Titel 'Nieuwe accu' -Impact $aImpact -Kosten 'ca. € 35-150' -Verdict $aVerdict -Volgorde 60 `
-            -Toelichting ("{0}`r`n`r`nMet de knop Accurapport openen maakt Windows een uitgebreid rapport (capaciteit, laadcycli, gebruik van de laatste twee weken).`r`n`r`nKosten: een losse vervangaccu kost ongeveer € 35 tot € 100. Met montage via de fabrikant of een reparateur kom je eerder uit op € 100 tot € 150. Koop een accu met precies het typenummer van de oude (staat op de accu zelf). {1}" -f $aTekst, $prijsNoot) `
+        $aTitel = $(if ($null -ne $pctOver -and -not $leeg) { "Nieuwe accu (nog $pctOver% capaciteit)" } elseif ($leeg) { 'Nieuwe accu (laadt niet)' } else { 'Nieuwe accu' })
+        Add-Suggestie -Categorie 'Hardware' -Titel $aTitel -Impact $aImpact -Kosten 'ca. € 35-150' -Verdict $aVerdict -Volgorde 60 `
+            -Toelichting ("{0}{2}`r`n`r`nMet de knop Accurapport openen zie je het volledige rapport van Windows (capaciteit, laadcycli, gebruik van de laatste twee weken).`r`n`r`nKosten: een losse vervangaccu kost ongeveer € 35 tot € 100. Met montage via de fabrikant of een reparateur kom je eerder uit op € 100 tot € 150. Koop een accu met precies hetzelfde typenummer{3}. {1}" -f $aTekst, $prijsNoot, $rapTekst, $(if ($rap -and $rap.Id) { " ($($rap.Id))" } else { ' (staat op de accu zelf)' })) `
             -Openen $openAccurapport -OpenenTekst 'Accurapport openen'
         $advies += @{ Naam = 'Nieuwe accu'; Impact = $aImpact; Verdict = $aVerdict; Accu = $true; Leeg = $leeg }
     }
@@ -2459,6 +2480,48 @@ $script:blokVoorwerk = {
     try { $a.FwUit = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name }) } catch { }
     try { $a.FwDerden = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction Stop | ForEach-Object { [string]$_.displayName }) } catch { }
     $r.Apparaten = [pscustomobject]$a
+
+    # Accurapport van Windows (powercfg) uitlezen: betrouwbaarder dan de losse WMI-waarden,
+    # met typenummer, laadcycli en het verloop van de capaciteit.
+    $r.Accu = $null
+    try {
+        if (@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) {
+            $xmlPad = Join-Path $env:TEMP ("bitfit-accu-{0}.xml" -f ([guid]::NewGuid().ToString('N').Substring(0, 6)))
+            $p = Start-Process -FilePath "$env:windir\System32\powercfg.exe" -ArgumentList "/batteryreport /xml /output `"$xmlPad`"" -WindowStyle Hidden -PassThru
+            [void]$p.Handle
+            if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch { } }
+            if (Test-Path -LiteralPath $xmlPad) {
+                [xml]$x = Get-Content -LiteralPath $xmlPad -Raw
+                Remove-Item -LiteralPath $xmlPad -Force -ErrorAction SilentlyContinue
+                function Get-Veld($Knoop, [string]$Naam) { $k = @($Knoop.ChildNodes | Where-Object { $_.LocalName -eq $Naam } | Select-Object -First 1); if ($k.Count) { [string]$k[0].InnerText } else { '' } }
+                $bat = @($x.SelectNodes("//*[local-name()='Batteries']/*[local-name()='Battery']"))
+                $hist = @($x.SelectNodes("//*[local-name()='History']/*[local-name()='HistoryEntry']"))
+                if ($bat.Count) {
+                    $b = $bat[0]
+                    $getal = { param($t) $w = 0.0; if ([double]::TryParse(($t -replace '[^0-9.]', ''), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$w)) { $w } else { $null } }
+                    $oud = $null
+                    if ($hist.Count) {
+                        $h0 = $hist[0]
+                        $oudVol = & $getal ([string]$h0.GetAttribute('FullChargeCapacity'))
+                        $oudOntw = & $getal ([string]$h0.GetAttribute('DesignCapacity'))
+                        $oudDatum = [string]$h0.GetAttribute('LocalStartDate')
+                        try { $oudDatum = ([datetime]::Parse($oudDatum, [Globalization.CultureInfo]::InvariantCulture)).ToString('dd-MM-yyyy') } catch { }
+                        if ($oudVol -and $oudOntw) { $oud = [pscustomobject]@{ Pct = [Math]::Round($oudVol / $oudOntw * 100); Datum = $oudDatum } }
+                    }
+                    $r.Accu = [pscustomobject]@{
+                        Id        = (Get-Veld $b 'Id').Trim()
+                        Fabrikant = (Get-Veld $b 'Manufacturer').Trim()
+                        Chemie    = (Get-Veld $b 'Chemistry').Trim()
+                        Ontwerp   = & $getal (Get-Veld $b 'DesignCapacity')
+                        Vol       = & $getal (Get-Veld $b 'FullChargeCapacity')
+                        Cycli     = & $getal (Get-Veld $b 'CycleCount')
+                        Oud       = $oud
+                        Aantal    = $bat.Count
+                    }
+                }
+            }
+        }
+    } catch { }
     $r.TempGebruiker = Get-MapGrootte ([IO.Path]::GetTempPath()) -OuderDan $grens
     $r.TempWindows = $(if ($isAdmin) { Get-MapGrootte (Join-Path $env:windir 'Temp') -OuderDan $grens } else { [double]0 })
     $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 0 })
@@ -2497,7 +2560,7 @@ function Get-VersnelVoorwerk {
     $script:vwTaak = $null
     if ($r.Uit.Count -and $r.Uit[0]) { return $r.Uit[0] }
     Write-Log "Opslag meten: $($r.Fout)"
-    return [pscustomobject]@{ DownloadsPad = (Get-DownloadsMap); TempGebruiker = 0; TempWindows = 0; PrullenPaden = @(); Prullenbak = 0; WuDownload = 0; DoCache = 0; Groot = @(); Downloads = 0; Apparaten = $null }
+    return [pscustomobject]@{ DownloadsPad = (Get-DownloadsMap); TempGebruiker = 0; TempWindows = 0; PrullenPaden = @(); Prullenbak = 0; WuDownload = 0; DoCache = 0; Groot = @(); Downloads = 0; Apparaten = $null; Accu = $null }
 }
 
 function Start-VersnelAnalyse {
@@ -3356,6 +3419,13 @@ function Install-BitFitUpdate($Res) {
     Write-Log "BitFit $($Res.Versie) geplaatst (was $script:versie). Vorige versie bewaard als BitFit-vorige.ps1."
 }
 
+function Set-VersieStatus([string]$Tekst, $Kleur, [string]$Tip = '') {
+    if (-not $script:versieStatus) { return }
+    $script:versieStatus.Text = $Tekst
+    $script:versieStatus.ForeColor = $Kleur
+    if ($script:tipsZij) { $script:tipsZij.SetToolTip($script:versieStatus, $Tip) }
+}
+
 function Start-UpdateZoeken {
     if (-not (Test-UpdateMogelijk)) { return }
     if ($script:updateTaak) { return }
@@ -3366,6 +3436,7 @@ function Start-UpdateZoeken {
     }
     $script:rsUpdate = New-Werkruimte
     $script:updateTaak = Start-InWerkruimte $script:rsUpdate $script:blokUpdate @($script:updateBasis, $script:versie, $script:updateSleutel, $script:map)
+    Set-VersieStatus 'Zoeken naar een nieuwe versie...' $script:kMint
 }
 
 # Wordt elke seconde aangeroepen; $Handmatig = melding ook als er niets nieuws is
@@ -3378,25 +3449,34 @@ function Test-UpdateZoeken {
     $handmatig = $script:updateHandmatig
     $script:updateHandmatig = $false
     if (-not $res.Count) {
+        Set-VersieStatus 'Nieuwe versie zoeken lukte niet' $script:kMint ([string]$r.Fout)
         Write-Log "Nieuwe versie zoeken mislukt: $($r.Fout)"
         if ($handmatig) { Show-Melding "Zoeken naar een nieuwe versie lukte niet: $($r.Fout)" 'Warning' }
         return
     }
     $res = $res[0]
     switch ($res.Status) {
-        'actueel' { if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versie)." } }
+        'actueel' {
+            Set-VersieStatus ([string][char]0x2713 + ' Je hebt de nieuwste versie') $script:kLichtblauw ("Gecontroleerd om {0:HH:mm} op github.com/vitall-it/BitFit." -f (Get-Date))
+            if ($handmatig) { Show-Melding "Je hebt de nieuwste versie van BitFit ($script:versie)." }
+        }
         'klaar' {
             try {
                 Install-BitFitUpdate $res
                 $script:updateGeplaatst = $res.Versie
-                $script:updateLink.Text = "Versie $($res.Versie) klaar: herstarten"
-                if (-not $script:updateLink.Visible) { $script:updateLink.Visible = $true; $script:zijOnder.Height += $script:updateLink.Height }
+                $script:updateLink.Text = "Versie $($res.Versie) staat klaar: herstart BitFit"
+                if (-not $script:updateLink.Visible) {
+                    $script:updateLink.Visible = $true
+                    $script:versieStatus.Visible = $false
+                    $script:zijOnder.Height += $script:updateLink.Height - $script:versieStatus.Height
+                }
             } catch {
                 Write-Log "Nieuwe versie plaatsen mislukt: $($_.Exception.Message)"
                 if ($handmatig) { Show-Melding "De nieuwe versie kon niet worden geplaatst: $($_.Exception.Message)" 'Warning' }
             }
         }
         default {
+            Set-VersieStatus 'Nieuwe versie niet geplaatst' $script:kMint ([string]$res.Melding)
             Write-Log "Nieuwe versie: $($res.Melding)"
             if ($handmatig) { Show-Melding $res.Melding 'Warning' }
         }
@@ -3835,7 +3915,7 @@ $zij.BackColor = $script:kDonkerblauw
 
 $zijOnder = New-Object System.Windows.Forms.Panel
 $zijOnder.Dock = 'Bottom'
-$zijOnder.Height = 192
+$zijOnder.Height = 214
 $zijOnder.BackColor = $script:kDonkerblauw
 $zijOnder.Padding = New-Object System.Windows.Forms.Padding(20, 8, 12, 10)
 
@@ -3957,9 +4037,16 @@ $script:meerMenu.Font = $script:fNormaal
     }
 })
 
-# Melding als er een nieuwe versie klaarstaat (verborgen tot dan)
+# Versiestatus boven de versieregel: lichtblauw = nieuwste versie, oranje link = nieuwe versie staat klaar
+$script:versieStatus = New-Object System.Windows.Forms.Label
+$script:versieStatus.Dock = 'Bottom'
+$script:versieStatus.Height = 22
+$script:versieStatus.TextAlign = 'MiddleLeft'
+$script:versieStatus.Font = $script:fKlein
+$script:versieStatus.ForeColor = $script:kMint
+$script:versieStatus.Text = $(if (Test-UpdateMogelijk) { 'Zoeken naar een nieuwe versie...' } else { 'Werkt zichzelf niet bij (niet via GitHub geïnstalleerd)' })
 $script:updateLink = New-ZijLink 'Nieuwe versie staat klaar: herstarten' { Invoke-Veilig { Start-BitFitOpnieuw } }
-$script:updateLink.Dock = 'Top'
+$script:updateLink.Dock = 'Bottom'
 $script:updateLink.Height = 36
 $script:updateLink.Font = $script:fVet
 $script:updateLink.LinkColor = $script:kOranje
@@ -3980,6 +4067,7 @@ $linkRij.Controls.Add($rapLink)
 $zijOnder.Controls.Add($linkRij)
 $zijOnder.Controls.Add($script:weekVink)
 $zijOnder.Controls.Add($alleenBestaand)
+$zijOnder.Controls.Add($script:versieStatus)
 $zijOnder.Controls.Add($script:updateLink)
 
 # Herstelpunten staan niet in een gewone map: Windows bewaart ze in een beveiligde systeemmap.
@@ -4068,6 +4156,12 @@ function Show-Module($Module) {
     if (-not $Module -or -not $Module.Paneel) { return }
     if ($script:actieveModule -eq $Module) { return }
     $script:actieveModule = $Module
+    # Windows versnellen en Hardware upgraden pas bekijken als je ze opent: dat houdt het opstarten snel
+    if ($Module.Sleutel -in 'versnellen', 'hardware' -and -not $Module.Gescand -and -not $Module.Scannen) {
+        $script:versnelAuto = $true
+        if ($Module.InfoLabel) { $Module.InfoLabel.Text = 'Bezig met bekijken...' }
+        Start-VersnelVoorwerk
+    }
     foreach ($mod in $script:modules) { $mod.Paneel.Visible = ($mod -eq $Module) }
     $Module.Paneel.BringToFront()
     foreach ($mod in $script:modules) { if ($mod.ZijItem) { $mod.ZijItem.Invalidate() } }
@@ -4219,7 +4313,7 @@ function New-ModulePaneel($M, [object[]]$Balk, [object[]]$Onder, [scriptblock]$V
     $M.InfoLabel.ForeColor = $script:kGrijs
     $M.InfoLabel.Dock = 'Top'
     $M.InfoLabel.Height = $M.InfoLabel.PreferredHeight + 2
-    $M.InfoLabel.Text = 'Nog niet bekeken.'
+    $M.InfoLabel.Text = $(if ($M.Sleutel -in 'versnellen', 'hardware') { 'Wordt bekeken zodra je dit onderdeel opent (dat houdt het opstarten snel).' } else { 'Nog niet bekeken.' })
     # Dock Top: het laatst toegevoegde komt bovenaan
     $kp.Controls.AddRange(@($M.InfoLabel, $u, $t))
     $kp.Height = $t.Height + $u.Height + $M.InfoLabel.Height + 6
@@ -4602,6 +4696,10 @@ $script:secKlok = New-Object System.Windows.Forms.Timer
 $script:secKlok.Interval = 1000
 $script:secKlok.add_Tick({
     try { Update-Prestaties } catch { }
+    if ($script:updateZoekenOm -and (Get-Date) -ge $script:updateZoekenOm) {
+        $script:updateZoekenOm = $null
+        try { Start-UpdateZoeken } catch { }
+    }
     try { Test-UpdateZoeken } catch { }
     if ($script:wachtendeStart -and -not $script:bezig) {
         $wacht = $script:wachtendeStart
@@ -4649,11 +4747,9 @@ $form.add_Shown({
         if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
         Write-Opstart 'venster zichtbaar'
         Start-Info
-        Start-UpdateZoeken
         Start-SoftwareScan
         Start-ZoekenUpdates
-        Start-VersnelVoorwerk
-        $script:versnelAuto = $true
+        $script:updateZoekenOm = (Get-Date).AddSeconds(8)   # nieuwe versie zoeken als het opstarten klaar is
         Remove-OudeLogboeken
     }
 })
