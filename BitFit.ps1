@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.19 (15-12-2026) - VitAll IT
+    BitFit 2.20 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.19'
+$script:versie = '2.20'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1976,14 +1976,21 @@ function Invoke-Analyse {
     $actiefGuid  = if ($actiefTekst -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $Matches[1].ToLower() } else { $null }
     $actiefNaam  = if ($actiefTekst -match '\(([^)]+)\)\s*$') { $Matches[1] } else { $actiefGuid }
     $schemas     = (& powercfg.exe /list) -join "`n"
-    $accu        = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+    # Laptop? (PCSystemType 2 = mobiel, of een laptopbehuizing). Alleen dan telt een accu:
+    # een desktop met een UPS aan de USB meldt ook een 'batterij'.
+    $isLaptopPc = $false
+    try { $isLaptopPc = ([int]$cs.PCSystemType -eq 2) } catch { }
+    if (-not $isLaptopPc) {
+        try { $isLaptopPc = (@(@((Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes) | Where-Object { [int]$_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 }).Count -gt 0) } catch { }
+    }
+    $accu = $(if ($isLaptopPc) { Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1 } else { $null })
     Write-Log "Energieschema: $actiefNaam"
 
     if ($actiefGuid -eq $GUID_ZUINIG) {
         Add-Suggestie -Categorie 'Instellingen' -Titel 'Energieschema van Energiebesparing naar Gebalanceerd' -Impact 'Middel' -Risico 'Laag' `
             -Toelichting 'Energiebesparing remt de processor af. Gebalanceerd geeft vol vermogen wanneer het nodig is.' `
             -Actie $actEnergie -Data @{ Nieuw = $GUID_BAL; NieuwNaam = 'Gebalanceerd'; Oud = $actiefGuid; OudNaam = $actiefNaam }
-    } elseif (-not $accu -and $actiefGuid -eq $GUID_BAL -and $schemas -match $GUID_HOOG) {
+    } elseif (-not $isLaptopPc -and $actiefGuid -eq $GUID_BAL -and $schemas -match $GUID_HOOG) {
         Add-Suggestie -Categorie 'Instellingen' -Titel 'Energieschema Hoge prestaties' -Impact 'Klein' -Risico 'Laag' `
             -Toelichting 'Iets snellere reactie, iets hoger stroomverbruik. Alleen zinvol op een pc zonder accu.' `
             -Actie $actEnergie -Data @{ Nieuw = $GUID_HOOG; NieuwNaam = 'Hoge prestaties'; Oud = $actiefGuid; OudNaam = $actiefNaam }
@@ -2025,7 +2032,7 @@ function Invoke-Analyse {
         $biosOud = ($biosDatum -and $biosDatum -lt (Get-Date).AddYears(-3))
         $maxGB = $null
         try { $arr = Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Select-Object -First 1; $kb = [double]$(if ($arr.MaxCapacityEx) { $arr.MaxCapacityEx } else { $arr.MaxCapacity }); if ($kb -gt 0) { $maxGB = [Math]::Round($kb / 1MB) } } catch { }
-        $bordUitleg = $(if ($accu) {
+        $bordUitleg = $(if ($isLaptopPc) {
             "In een laptop is het moederbord niet te vervangen; het bepaalt welk geheugen, welke SSD en welke aansluitingen er kunnen."
         } else {
             "Het moederbord bepaalt wat je kunt uitbreiden: hoeveel geheugen, welke SSD-aansluitingen (NVMe en welke generatie) en welke processors passen. Alleen het moederbord vervangen loont bijna nooit: meestal moeten processor en geheugen dan ook nieuw, en dan is een nieuwe pc vaak voordeliger."
@@ -2033,7 +2040,7 @@ function Invoke-Analyse {
         $maxTekst = $(if ($maxGB) { " Volgens Windows kan het moederbord maximaal $maxGB GB geheugen aan (die waarde is niet altijd juist; kijk ook bij de fabrikant)." } else { '' })
         $biosAdvies = $(if ($biosOud) { "`r`n`r`nDe BIOS is ouder dan drie jaar. Kijk op de website van $(([string]$bord.Manufacturer).Trim()) of er een nieuwere is: die lost vaak stabiliteits- en beveiligingsproblemen op. Een BIOS-update installeert BitFit niet; doe die alleen met de stekker erin en volg de instructies van de fabrikant precies." } else { '' })
         Add-Suggestie -Categorie 'Hardware' -Titel ("Moederbord: {0}" -f $(if ($bordNaam) { $bordNaam } else { $merkModel })) -Impact $(if ($biosOud) { 'Klein' } else { 'Geen' }) -Kosten '' `
-            -Verdict $(if ($accu) { 'Niet te vervangen' } elseif ($biosOud) { 'BIOS nakijken' } else { 'Niet zinvol' }) -Volgorde 10 `
+            -Verdict $(if ($isLaptopPc) { 'Niet te vervangen' } elseif ($biosOud) { 'BIOS nakijken' } else { 'Niet zinvol' }) -Volgorde 10 `
             -Toelichting ("{0}{1}`r`n`r`n{2}{3}" -f $bordUitleg, $maxTekst, $biosTekst, $biosAdvies)
     } catch { }
 
@@ -2198,8 +2205,8 @@ function Invoke-Analyse {
         Add-Suggestie -Categorie 'Hardware' -Titel 'De processor is de beperkende factor' -Impact 'Middel' -Kosten 'andere pc' -Verdict 'Alleen bij vervanging' -Volgorde 20 `
             -Toelichting "$($cpu.Name.Trim()) met $kernen logische kernen. In een laptop is de processor niet te vervangen; dan is een andere pc de enige echte oplossing."
     } else {
-        Add-Suggestie -Categorie 'Hardware' -Titel ("Processor: {0}" -f ([string]$cpu.Name).Trim()) -Impact 'Geen' -Kosten '' -Verdict $(if ($accu) { 'Niet te vervangen' } else { 'Niet zinvol' }) -Volgorde 20 `
-            -Toelichting ("{0} met {1} logische kernen. Daarmee is de processor voor normaal gebruik niet wat de pc traag maakt.`r`n`r`n{2}" -f ([string]$cpu.Name).Trim(), $kernen, $(if ($accu) { 'In een laptop is de processor niet te vervangen.' } else { 'In een desktop kan een andere processor alleen als hij in hetzelfde moederbord past (zelfde voet en BIOS-ondersteuning). Dat loont zelden: geheugen of een SSD geeft voor minder geld meer winst.' }))
+        Add-Suggestie -Categorie 'Hardware' -Titel ("Processor: {0}" -f ([string]$cpu.Name).Trim()) -Impact 'Geen' -Kosten '' -Verdict $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }) -Volgorde 20 `
+            -Toelichting ("{0} met {1} logische kernen. Daarmee is de processor voor normaal gebruik niet wat de pc traag maakt.`r`n`r`n{2}" -f ([string]$cpu.Name).Trim(), $kernen, $(if ($isLaptopPc) { 'In een laptop is de processor niet te vervangen.' } else { 'In een desktop kan een andere processor alleen als hij in hetzelfde moederbord past (zelfde voet en BIOS-ondersteuning). Dat loont zelden: geheugen of een SSD geeft voor minder geld meer winst.' }))
     }
 
     # --- Snelheid van de opslag meten (op verzoek, met het Windows-hulpmiddel WinSAT)
@@ -2208,7 +2215,7 @@ function Invoke-Analyse {
         -Openen $script:openOpslagMeten -OpenenTekst 'Schijven meten'
 
     # --- Wifi
-    $isLaptop = [bool]$accu
+    $isLaptop = $isLaptopPc
     $app = $vw.Apparaten
     if (-not $app) { $app = [pscustomobject]@{ Wlan = ''; WlanNu = ''; Eth = @(); Usb = @(); Bt = @(); Gpu = @() } }
     try {
@@ -2485,7 +2492,9 @@ $script:blokVoorwerk = {
     # met typenummer, laadcycli en het verloop van de capaciteit.
     $r.Accu = $null
     try {
-        if (@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) {
+        $mobiel = ([int](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PCSystemType -eq 2) -or
+            (@(@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes) | Where-Object { [int]$_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 }).Count -gt 0)
+        if ($mobiel -and @(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) {
             $xmlPad = Join-Path $env:TEMP ("bitfit-accu-{0}.xml" -f ([guid]::NewGuid().ToString('N').Substring(0, 6)))
             $p = Start-Process -FilePath "$env:windir\System32\powercfg.exe" -ArgumentList "/batteryreport /xml /output `"$xmlPad`"" -WindowStyle Hidden -PassThru
             [void]$p.Handle
@@ -2783,14 +2792,24 @@ function Test-ZoekenUpdates {
             -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw } -Gekozen $true
     }
 
-    # Store
-    New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @('', '', 'Store') `
-        -Toelichting 'Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op.' `
-        -Actie $script:actStore -Gekozen $true
+    # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. Pas als het
+    # verzoek langer dan 24 uur geleden is, staan ze weer in de lijst; anders zie je ze na elk
+    # opnieuw zoeken terug terwijl ze net gedaan zijn.
+    $recent = @()
+    $storeOm = Get-RecentGedaan 'StoreGevraagd'
+    if ($storeOm) {
+        $recent += 'Store-apps'
+    } else {
+        New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @('', '', 'Store') `
+            -Toelichting 'Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op. Na het uitvoeren staat deze regel 24 uur niet meer in de lijst.' `
+            -Actie $script:actStore -Gekozen $true
+    }
 
     # Microsoft 365 / Office (Klik-en-klaar-versie werkt zichzelf bij)
     $c2r = Join-Path $env:CommonProgramFiles 'microsoft shared\ClickToRun\OfficeC2RClient.exe'
-    if (Test-Path -LiteralPath $c2r) {
+    $officeOm = Get-RecentGedaan 'OfficeGevraagd'
+    if ((Test-Path -LiteralPath $c2r) -and $officeOm) { $recent += 'Office' }
+    if ((Test-Path -LiteralPath $c2r) -and -not $officeOm) {
         New-Taak -Module $M -Groep 'store' -Titel 'Microsoft 365 / Office laten bijwerken' -Kolommen @('', '', 'Office') `
             -Toelichting "Vraagt Office om te zoeken naar updates en die te installeren. Office doet dat zelf op de achtergrond; BitFit wacht daar niet op. Staat Word, Excel of Outlook open, dan maakt Office de update af zodra je ze sluit; BitFit sluit ze niet geforceerd.`r`n`r`nOffice volgt het updatekanaal dat al is ingesteld; BitFit zet het niet op een bètakanaal." `
             -Actie $script:actOffice -Data @{ Pad = $c2r } -Gekozen $true
@@ -2820,7 +2839,11 @@ function Test-ZoekenUpdates {
                 -Toelichting "Windows Insider geeft bètaversies van Windows. Windows installeert die zelf; BitFit biedt ze bewust niet aan.`r`n`r`nWil je geen bèta meer: Instellingen > Windows Update > Windows Insider-programma > Stoppen met het ontvangen van preview-builds. Terug naar een gewone versie kan soms pas bij de volgende grote Windows-versie, of met een herinstallatie." `
                 -Openen $script:openInstelling -Data @{ Uri = 'ms-settings:windowsinsider' } -OpenenTekst 'Insider-instellingen'
         }
-        if ($wuMeta.Snelst -and -not $wuMeta.Insider) {
+        # Deze tip hoogstens eens per week tonen
+        $snelstGetoond = $null
+        try { if ($script:instellingen.SnelstGetoond) { $snelstGetoond = [datetime]::Parse([string]$script:instellingen.SnelstGetoond, [Globalization.CultureInfo]::InvariantCulture) } } catch { }
+        if ($wuMeta.Snelst -and -not $wuMeta.Insider -and (-not $snelstGetoond -or $snelstGetoond -lt (Get-Date).AddDays(-7))) {
+            $script:instellingen['SnelstGetoond'] = (Get-Date).ToString('s'); Save-Instellingen
             New-Taak -Module $M -Groep 'zelf' -Titel "'Krijg de nieuwste updates zodra ze beschikbaar zijn' staat aan" -Kolommen @('', '', 'Windows') `
                 -Toelichting "Met deze instelling krijg je nieuwe functies en niet-beveiligingsupdates eerder dan anderen, vaak voordat ze breed getest zijn. Geen bèta, maar wel vroeg.`r`n`r`nWil je alleen updates die al breed zijn uitgerold: zet de schakelaar in Windows Update uit. BitFit verandert dit niet zelf." `
                 -Openen $script:openInstelling -Data @{ Uri = 'ms-settings:windowsupdate' } -OpenenTekst 'Windows Update openen'
@@ -2869,6 +2892,7 @@ function Test-ZoekenUpdates {
     $nGekozen = @(Get-GekozenTaken $M).Count
     $duur = Format-Duur ((Get-Date) - $M.Extra.Start)
     $overTekst = $(if ($wuMeta -and @($wuMeta.Overgeslagen).Count) { " $(@($wuMeta.Overgeslagen).Count) bèta/preview overgeslagen." } else { '' })
+    if ($recent.Count) { $overTekst += " $($recent -join ' en ') al gevraagd bij te werken (vandaag of gisteren)." }
     $M.Info = $(if ($programmas.Count -eq 0 -and -not $defNodig -and @($wuLijst | Where-Object { $_.Soort -eq 'normaal' }).Count -eq 0) {
         "Alles is bijgewerkt (gezocht om {0:HH:mm} via winget en {3}, duurde {1}).{4} {2}" -f (Get-Date), $duur, $script:taakTekst, $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }), $overTekst
     } else {
@@ -2936,18 +2960,32 @@ $script:actWinget = {
     throw ('winget gaf foutcode 0x{0:X8}' -f $code)
 }
 
+# Wanneer is iets voor het laatst gedaan? Geeft de tijd terug als dat minder dan 24 uur geleden is.
+function Get-RecentGedaan([string]$Sleutel) {
+    try {
+        $w = [string]$script:instellingen[$Sleutel]
+        if (-not $w) { return $null }
+        $t = [datetime]::Parse($w, [Globalization.CultureInfo]::InvariantCulture)
+        if ($t -gt (Get-Date).AddHours(-24)) { return $t }
+    } catch { }
+    return $null
+}
+function Set-Gedaan([string]$Sleutel) { $script:instellingen[$Sleutel] = (Get-Date).ToString('s'); Save-Instellingen }
+
 $script:actStore = {
     param($d)
     Invoke-OpAchtergrond -MaxMinuten 10 -Blok {
         Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' -ClassName 'MDM_EnterpriseModernAppManagement_AppManagement01' -ErrorAction Stop |
             Invoke-CimMethod -MethodName UpdateScanMethod -ErrorAction Stop | Out-Null
     } | Out-Null
+    Set-Gedaan 'StoreGevraagd'
     'Gestart; de Store werkt apps op de achtergrond bij.'
 }
 
 $script:actOffice = {
     param($d)
     Start-Process -FilePath $d.Pad -ArgumentList '/update user displaylevel=false forceappshutdown=false' -WindowStyle Hidden -ErrorAction Stop
+    Set-Gedaan 'OfficeGevraagd'
     'Gestart; Office werkt zichzelf op de achtergrond bij.'
 }
 
@@ -4696,10 +4734,16 @@ $script:secKlok = New-Object System.Windows.Forms.Timer
 $script:secKlok.Interval = 1000
 $script:secKlok.add_Tick({
     try { Update-Prestaties } catch { }
-    if ($script:updateZoekenOm -and (Get-Date) -ge $script:updateZoekenOm) {
-        $script:updateZoekenOm = $null
-        try { Start-UpdateZoeken } catch { }
-    }
+    try {
+        if ($script:opstartFase -eq 1 -and -not $script:infoTaak) {
+            $script:opstartFase = 2
+            Start-SoftwareScan
+            Start-ZoekenUpdates
+        } elseif ($script:opstartFase -eq 2 -and -not $script:modVerwijderen.Scannen -and -not $script:modBijwerken.Scannen) {
+            $script:opstartFase = 0
+            Start-UpdateZoeken
+        }
+    } catch { $script:opstartFase = 0 }
     try { Test-UpdateZoeken } catch { }
     if ($script:wachtendeStart -and -not $script:bezig) {
         $wacht = $script:wachtendeStart
@@ -4711,7 +4755,7 @@ $script:secKlok.add_Tick({
     try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
     try { Test-ZoekenUpdates } catch { Write-Log "Zoeken naar updates: $_" }
     # Windows versnellen meten zodra de lijst met software er is (dan zitten ze elkaar niet in de weg)
-    if ($script:versnelAuto -and -not $script:bezig -and -not $script:modVerwijderen.Scannen) {
+    if ($script:versnelAuto -and $script:opstartFase -ne 1 -and -not $script:bezig -and -not $script:modVerwijderen.Scannen) {
         $script:versnelAuto = $false
         Invoke-Veilig { Start-VersnelAnalyse }
     }
@@ -4746,10 +4790,10 @@ $form.add_Shown({
         Write-Log "BitFit $script:versie ($script:versieDatum) gestart op $env:COMPUTERNAME."
         if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
         Write-Opstart 'venster zichtbaar'
+        # Opstartvolgorde: 1. hardware-info, 2. software verwijderen en bijwerken inlezen,
+        # 3. nieuwe versie van BitFit zoeken. Windows versnellen en Hardware upgraden pas bij aanklikken.
         Start-Info
-        Start-SoftwareScan
-        Start-ZoekenUpdates
-        $script:updateZoekenOm = (Get-Date).AddSeconds(8)   # nieuwe versie zoeken als het opstarten klaar is
+        $script:opstartFase = 1
         Remove-OudeLogboeken
     }
 })
