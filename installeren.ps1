@@ -35,11 +35,23 @@ try {
     Write-Host 'BitFit ophalen van GitHub...' -ForegroundColor Cyan
     $info = $wc.DownloadString("${basis}versie.json$q") | ConvertFrom-Json
     $bitfitVersie = [string]$info.versie
-    $bytes = $wc.DownloadData("${basis}BitFit.ps1$q")
+    # Eerst uit de GitHub-release van deze versie (die downloads telt GitHub), anders uit de repository
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $bytes = $null; $hash = ''
+    $dl = [string]$info.download
+    if ($dl -match '^https://github\.com/vitall-it/BitFit/releases/download/[^/]+/BitFit\.ps1$') {
+        try {
+            $bytes = $wc.DownloadData($dl)
+            $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+            if ($hash -ne ([string]$info.sha256).ToLower()) { $bytes = $null }
+        } catch { $bytes = $null }
+    }
+    if (-not $bytes) {
+        $bytes = $wc.DownloadData("${basis}BitFit.ps1$q")
+        $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
 
     # Controleren: controlegetal, handtekening en versienummer
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
     if ($hash -ne ([string]$info.sha256).ToLower()) { throw 'Het controlegetal klopt niet. Wacht vijf minuten en probeer het opnieuw (GitHub werkt dan nog bij).' }
     try { $rsa = New-Object System.Security.Cryptography.RSACng } catch { $rsa = [System.Security.Cryptography.RSA]::Create() }
     $rsa.FromXmlString($sleutelXml)

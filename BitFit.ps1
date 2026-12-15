@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.67 (15-12-2026) - VitAll IT
+    BitFit 0.68 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,8 +22,8 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.39'
-$script:versieNaam = '0.67'
+$script:versie = '2.40'
+$script:versieNaam = '0.68'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -4236,10 +4236,22 @@ $script:blokUpdate = {
     try { $isNieuwer = ([version]$nieuw -gt [version]$huidig) } catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Onbekend versienummer: $nieuw" } }
     if (-not $isNieuwer) { return [pscustomobject]@{ Status = 'actueel'; Versie = $nieuw; Etag = $etag } }
 
-    try { $bytes = $wc.DownloadData("${basis}BitFit.ps1$q") }
-    catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Downloaden mislukt: $($_.Exception.Message)" } }
+    # Eerst uit de GitHub-release van deze versie (die downloads telt GitHub), anders uit de repository
     $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    $bytes = $null; $hash = ''
+    $dl = [string]$info.download
+    if ($dl -match '^https://github\.com/vitall-it/BitFit/releases/download/[^/]+/BitFit\.ps1$') {
+        try {
+            $bytes = $wc.DownloadData($dl)
+            $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+            if ($hash -ne ([string]$info.sha256).ToLower()) { $bytes = $null }
+        } catch { $bytes = $null }
+    }
+    if (-not $bytes) {
+        try { $bytes = $wc.DownloadData("${basis}BitFit.ps1$q") }
+        catch { return [pscustomobject]@{ Status = 'fout'; Melding = "Downloaden mislukt: $($_.Exception.Message)" } }
+        $hash = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
     if ($hash -ne ([string]$info.sha256).ToLower()) { return [pscustomobject]@{ Status = 'fout'; Melding = "Controlegetal klopt niet (GitHub is misschien nog aan het bijwerken)." } }
 
     try { $rsa = New-Object System.Security.Cryptography.RSACng } catch { $rsa = [System.Security.Cryptography.RSA]::Create() }

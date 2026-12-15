@@ -33,6 +33,9 @@ h1 em{font-style:normal;color:var(--oranje)}
 .stappen li b{display:inline-flex;width:24px;height:24px;align-items:center;justify-content:center;background:var(--blauw);color:#fff;font-size:13px;margin-right:8px}
 kbd{font-family:inherit;font-size:.92em;border:1px solid var(--lijn);border-bottom-width:2px;padding:0 5px;background:var(--tint2)}
 .klein{font-size:13px;color:var(--grijs);margin-top:14px}
+.teller{display:inline-block;margin-top:18px;padding:6px 14px;background:var(--tint);font-size:14px;color:var(--grijs)}
+.teller[hidden]{display:none}
+.teller b{font-family:'Jost',sans-serif;font-size:18px;color:var(--blauw);font-weight:600}
 .telefoon{display:none;background:var(--tint);padding:10px 14px;margin:0 auto 18px;max-width:46ch}
 
 .demo{padding:0 0 64px}
@@ -89,6 +92,7 @@ summary{cursor:pointer;color:var(--blauw)}
     <li><b>3</b><kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Enter</kbd>, klik <strong>Ja</strong></li>
   </ol>
   <p class="klein">Windows 10 en 11 · gratis updates van BitFit zelf · <code id="regel" hidden>[Net.ServicePointManager]::SecurityProtocol='Tls12'; irm https://raw.githubusercontent.com/vitall-it/BitFit/main/installeren.ps1 | iex</code><a href="https://github.com/vitall-it/BitFit/blob/main/installeren.ps1">wat doet de regel?</a></p>
+  <p class="teller" id="teller" hidden title="Telt hoe vaak BitFit van GitHub is gedownload: bij installeren en bij elke automatische update. Geen gebruikers, geen gegevens: alleen de teller van GitHub."><b id="tAantal"></b> keer geïnstalleerd of bijgewerkt · nieuwste versie <span id="tVersie"></span></p>
 </div></section>
 
 <section class="demo"><div class="raster">
@@ -123,6 +127,25 @@ summary{cursor:pointer;color:var(--blauw)}
 </div></footer>
 
 <script>
+// Downloadteller: de tellers die GitHub per release bijhoudt (BitFit.ps1, bij installeren en bijwerken)
+(function () {
+  if (!window.fetch) return;
+  fetch('https://api.github.com/repos/vitall-it/BitFit/releases?per_page=100', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+    .then(function (lijst) {
+      var totaal = 0, nieuwste = null;
+      lijst.forEach(function (rel) {
+        if (rel.draft) return;
+        (rel.assets || []).forEach(function (a) { if (a.name === 'BitFit.ps1') totaal += a.download_count; });
+        if (!rel.prerelease && (!nieuwste || rel.created_at > nieuwste.created_at)) nieuwste = rel;
+      });
+      if (!nieuwste || !totaal) return;
+      document.getElementById('tAantal').textContent = totaal.toLocaleString('nl-NL');
+      document.getElementById('tVersie').textContent = (nieuwste.name || nieuwste.tag_name).replace(/^BitFit\s*/, '');
+      document.getElementById('teller').hidden = false;
+    })
+    .catch(function () { });
+})();
 (function () {
   var regel = document.getElementById('regel').textContent;
   var knop = document.getElementById('kopieer');
