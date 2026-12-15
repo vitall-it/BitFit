@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 2.21 (15-12-2026) - VitAll IT
+    BitFit 2.22 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$script:versie = '2.21'
+$script:versie = '2.22'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -2645,15 +2645,28 @@ $script:blokZoekWinget = {
     if (-not (Get-Module -ListAvailable -Name $naam)) {
         throw "De PowerShell-module $naam staat niet op deze pc. BitFit installeert die niet zelf."
     }
+    # Eerst de bronnen van winget vernieuwen, anders kijkt winget naar een verouderde lijst
+    $wg = [string]$args[0]
+    if ($wg -and (Test-Path -LiteralPath $wg)) {
+        try {
+            $ps = Start-Process -FilePath $wg -ArgumentList 'source update --disable-interactivity' -WindowStyle Hidden -PassThru
+            [void]$ps.Handle
+            if (-not $ps.WaitForExit(90000)) { try { $ps.Kill() } catch { } }
+        } catch { }
+    }
     Import-Module $naam
     foreach ($p in @(Get-WinGetPackage)) {
-        if (-not $p.IsUpdateAvailable -or [string]$p.InstalledVersion -eq 'Unknown') { continue }
+        $onbekend = ([string]$p.InstalledVersion -eq 'Unknown')
+        $nieuw = [string](@($p.AvailableVersions)[0])
+        # Ook programma's waarvan winget de geïnstalleerde versie niet kent, maar wel een versie heeft
+        if (-not $p.IsUpdateAvailable -and -not ($onbekend -and $nieuw)) { continue }
         [pscustomobject]@{
-            Naam  = [string]$p.Name
-            Id    = [string]$p.Id
-            Nu    = [string]$p.InstalledVersion
-            Nieuw = [string](@($p.AvailableVersions)[0])
-            Bron  = [string]$p.Source
+            Naam     = [string]$p.Name
+            Id       = [string]$p.Id
+            Nu       = $(if ($onbekend) { 'onbekend' } else { [string]$p.InstalledVersion })
+            Nieuw    = $nieuw
+            Bron     = [string]$p.Source
+            Onbekend = $onbekend
         }
     }
 }
@@ -2753,7 +2766,7 @@ function Start-ZoekenUpdates {
     $M.Taken.Clear()
     Update-ModuleLijst $M
     Write-Log 'Software bijwerken: zoeken naar updates gestart.'
-    $M.Extra.ZoekWG = Start-InWerkruimte $script:rsWG $script:blokZoekWinget
+    $M.Extra.ZoekWG = Start-InWerkruimte $script:rsWG $script:blokZoekWinget @((Get-WingetPad))
     $M.Extra.ZoekWU = Start-InWerkruimte $script:rsWU $script:blokZoekWU
     Test-ZoekenUpdates
 }
@@ -2788,20 +2801,20 @@ function Test-ZoekenUpdates {
             -Actie $script:actWinget -Data @{ Alles = $true; Naam = 'alle programma''s'; Nieuw = '' } -Gekozen $true
     }
     foreach ($p in $programmas) {
+        $extra = $(if ($p.Onbekend) { "`r`n`r`nwinget weet niet welke versie er nu staat, dus misschien is deze al actueel. Daarom staat het vinkje uit. Aanvinken mag: winget installeert dan de nieuwste versie eroverheen." } else { '' })
         New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
-            -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken." `
-            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw } -Gekozen $true
+            -Toelichting "Wordt stil bijgewerkt met winget, zonder vensters.`r`n`r`nId: $($p.Id)`r`nBron: $($p.Bron)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)`r`n`r`nDraait het programma op dat moment, sluit het dan eerst; anders kan het bijwerken mislukken.$extra" `
+            -Actie $script:actWinget -Data @{ Alles = $false; Id = $p.Id; Naam = $p.Naam; Bron = $p.Bron; Nieuw = $p.Nieuw; Onbekend = [bool]$p.Onbekend } -Gekozen (-not $p.Onbekend)
     }
+    $programmas = @($programmas | Where-Object { -not $_.Onbekend })
 
     # Store en Office: BitFit kan niet zien of er updates zijn, alleen erom vragen. De regels staan er
     # altijd, met wanneer het voor het laatst gevraagd is. Minder dan 24 uur geleden: niet aangevinkt.
     $microsoftNodig = $false
     $storeLaatst = Get-LaatstGedaan 'StoreGevraagd'
-    $storeRecent = ($storeLaatst -and $storeLaatst -gt (Get-Date).AddHours(-24))
-    if (-not $storeRecent) { $microsoftNodig = $true }
-    New-Taak -Module $M -Groep 'store' -Titel 'Store-apps laten bijwerken' -Kolommen @((Format-Laatst $storeLaatst), '', 'Store') `
-        -Toelichting ("Vraagt de Microsoft Store om alle apps bij te werken. De Store doet dat daarna zelf op de achtergrond; BitFit wacht daar niet op en kan niet zien of er echt updates klaarstonden.`r`n`r`n{0}" -f (Get-LaatstZin $storeLaatst)) `
-        -Actie $script:actStore -Gekozen (-not $storeRecent)
+    New-Taak -Module $M -Groep 'store' -Titel 'Store-apps bijwerken' -Kolommen @(('laatst ' + (Format-Laatst $storeLaatst)), '', 'Store') `
+        -Toelichting ("BitFit vraagt de Microsoft Store welke apps een update hebben (zoals onder Bibliotheek > Updates in de Store), laat die bijwerken en wacht tot ze klaar zijn. Daarna staat in de resultaatkolom welke apps zijn bijgewerkt.`r`n`r`nWelke apps het zijn, ziet BitFit pas als dit wordt uitgevoerd; daarom staat deze regel altijd aan.`r`n`r`nLaatst gedaan: {0}." -f (Format-Laatst $storeLaatst)) `
+        -Actie $script:actStore -Gekozen $true
 
     # Microsoft 365 / Office (Klik-en-klaar-versie werkt zichzelf bij)
     $c2r = Join-Path $env:CommonProgramFiles 'microsoft shared\ClickToRun\OfficeC2RClient.exe'
@@ -2892,7 +2905,7 @@ function Test-ZoekenUpdates {
     $allesBij = ($programmas.Count -eq 0 -and -not $defNodig -and -not $microsoftNodig -and @($wuLijst | Where-Object { $_.Soort -eq 'normaal' }).Count -eq 0)
     if ($allesBij) {
         New-Taak -Module $M -Groep 'klaar' -Titel ("{0} Alles is bijgewerkt (gecontroleerd om {1:HH:mm})" -f [char]0x2713, (Get-Date)) -Kolommen @('', '', '') -Kleuren @(, @(0, $script:kGroen, $true)) -Grijs $false `
-            -Toelichting ("Er zijn geen updates gevonden voor programma's (winget) en Windows ({0}). De Microsoft Store en Office zijn in de afgelopen 24 uur al gevraagd bij te werken.`r`n`r`nOptionele updates en dingen die je zelf moet doen staan hieronder, als die er zijn." -f $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }))
+            -Toelichting ("Er zijn geen updates gevonden voor programma's (winget) en Windows ({0}). Store-apps ziet BitFit pas bij het uitvoeren; die regel staat daarom altijd aan.`r`n`r`nOptionele updates en dingen die je zelf moet doen staan hieronder, als die er zijn." -f $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }))
     }
     $M.Info = $(if ($allesBij) {
         "Alles is bijgewerkt (gezocht om {0:HH:mm} via winget en {3}, duurde {1}).{4} {2}" -f (Get-Date), $duur, $script:taakTekst, $(if ($wuMeta) { $wuMeta.Bron } else { 'Windows Update' }), $overTekst
@@ -2929,6 +2942,7 @@ $script:actWinget = {
     } else {
         $arg = "upgrade --id `"$($d.Id)`" --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"
         if ($d.Bron) { $arg += " --source $($d.Bron)" }
+        if ($d.Onbekend) { $arg += ' --include-unknown' }
     }
     $uitBestand = Join-Path $env:TEMP ('bitfit-winget-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
     Set-Status 'winget starten...'
@@ -2992,14 +3006,80 @@ function Get-RecentGedaan([string]$Sleutel) {
 }
 function Set-Gedaan([string]$Sleutel) { $script:instellingen[$Sleutel] = (Get-Date).ToString('s'); Save-Instellingen }
 
+# Store-apps bijwerken via de Store zelf (AppInstallManager, dezelfde route als Bibliotheek > Updates).
+# Lukt dat niet, dan valt BitFit terug op het oude verzoek aan de Store (zonder wachten).
+$script:blokStore = {
+    $ErrorActionPreference = 'Stop'
+    $null = [System.Reflection.Assembly]::LoadWithPartialName('System.Runtime.WindowsRuntime')
+    $type = $null
+    foreach ($asm in @('Windows.ApplicationModel.Store.Preview', 'Windows.ApplicationModel', 'Windows.Foundation.UniversalApiContract')) {
+        try { $type = [Type]::GetType("Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager, $asm, ContentType=WindowsRuntime"); if ($type) { break } } catch { }
+    }
+    if (-not $type) { throw 'De Store-koppeling van Windows is niet beschikbaar.' }
+    $alsTaak = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+    function Wacht($Op, [Type]$Soort, [int]$Sec) {
+        $t = $alsTaak.MakeGenericMethod($Soort).Invoke($null, @($Op))
+        if (-not $t.Wait($Sec * 1000)) { throw 'De Store reageert niet.' }
+        return $t.Result
+    }
+    $itemType = [Type]::GetType('Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallItem, ' + $type.Assembly.FullName)
+    $lijstType = [Type]::GetType('System.Collections.Generic.IReadOnlyList`1').MakeGenericType($itemType)
+    $mgr = [Activator]::CreateInstance($type)
+    $items = @(Wacht ($mgr.SearchForAllUpdatesAsync()) $lijstType 180)
+    if (-not $items.Count) { return 'Geen updates in de Store.' }
+    # Updates die nog niet lopen, zelf starten
+    foreach ($i in $items) {
+        try {
+            $st = [string]$i.GetCurrentStatus().InstallState
+            if ($st -in 'Paused', 'ReadyToDownload', 'Canceled') { [void](Wacht ($mgr.UpdateAppByPackageFamilyNameAsync($i.PackageFamilyName, '', $false)) $itemType 60) }
+        } catch { }
+    }
+    # Wachten tot alles klaar is: hoogstens 20 minuten, en niet langer dan 3 minuten zonder voortgang
+    $eind = (Get-Date).AddMinutes(20)
+    $vorige = ''; $stilSinds = Get-Date
+    do {
+        Start-Sleep -Seconds 3
+        $bezig = @($items | Where-Object { [string]$_.GetCurrentStatus().InstallState -notin 'Completed', 'Error', 'Canceled' })
+        $stand = (@($items | ForEach-Object { $s = $_.GetCurrentStatus(); "$($s.InstallState)$([int]$s.PercentComplete)" }) -join '|')
+        if ($stand -ne $vorige) { $vorige = $stand; $stilSinds = Get-Date }
+    } while ($bezig.Count -and (Get-Date) -lt $eind -and ((Get-Date) - $stilSinds).TotalMinutes -lt 3)
+    $namen = @{}
+    try { foreach ($a in Get-AppxPackage -ErrorAction Stop) { $namen[[string]$a.PackageFamilyName] = [string]$a.Name } } catch { }
+    $ok = @(); $fout = @(); $nog = @()
+    foreach ($i in $items) {
+        $naam = $(if ($namen[[string]$i.PackageFamilyName]) { $namen[[string]$i.PackageFamilyName] } else { ([string]$i.PackageFamilyName -split '_')[0] })
+        $naam = ($naam -replace '^[0-9A-F]{8}\.|^Microsoft\.', '')
+        switch ([string]$i.GetCurrentStatus().InstallState) {
+            'Completed' { $ok += $naam }
+            'Error'     { $fout += $naam }
+            'Canceled'  { $fout += $naam }
+            default     { $nog += $naam }
+        }
+    }
+    $r = "$($ok.Count) van $($items.Count) Store-app(s) bijgewerkt"
+    if ($ok.Count) { $r += ': ' + ($ok -join ', ') }
+    if ($fout.Count) { $r += ". Mislukt: $($fout -join ', ')" }
+    if ($nog.Count) { $r += ". Nog bezig (de Store maakt het af): $($nog -join ', ')" }
+    return "$r."
+}
+
 $script:actStore = {
     param($d)
-    Invoke-OpAchtergrond -MaxMinuten 10 -Blok {
-        Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' -ClassName 'MDM_EnterpriseModernAppManagement_AppManagement01' -ErrorAction Stop |
-            Invoke-CimMethod -MethodName UpdateScanMethod -ErrorAction Stop | Out-Null
-    } | Out-Null
+    Set-Status 'De Store zoekt en installeert updates. Dat kan een paar minuten duren...'
+    $res = $null
+    try {
+        $res = Invoke-OpAchtergrond -MaxMinuten 25 -Blok $script:blokStore
+    } catch {
+        Write-Log "Store-apps via de Store-koppeling: $($_.Exception.Message). Terugvallen op verzoek aan de Store."
+        Invoke-OpAchtergrond -MaxMinuten 10 -Blok {
+            Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' -ClassName 'MDM_EnterpriseModernAppManagement_AppManagement01' -ErrorAction Stop |
+                Invoke-CimMethod -MethodName UpdateScanMethod -ErrorAction Stop | Out-Null
+        } | Out-Null
+        $res = 'Gevraagd aan de Store; die werkt de apps op de achtergrond bij.'
+    }
     Set-Gedaan 'StoreGevraagd'
-    'Gestart; de Store werkt apps op de achtergrond bij.'
+    (@($res) -join ' ').Trim()
 }
 
 $script:actOffice = {
@@ -3835,25 +3915,55 @@ foreach ($def in @(@('CPU', '#1E439B'), @('Geheugen', '#38839E'), @('Schijf', '#
 $script:tipsGraf = New-Object System.Windows.Forms.ToolTip
 foreach ($p in $script:grafieken) { $script:tipsGraf.SetToolTip($p, "Klik om de grafieken te verbergen.`r`nZolang BitFit bezig is, staan ze op pauze: dan gaat alle rekenkracht naar BitFit.") }
 
-# Grafieken tonen of verbergen. Bij het opstarten zijn ze verborgen; verborgen meet BitFit niets.
-$script:grafLink = New-Object System.Windows.Forms.LinkLabel
-$script:grafLink.AutoSize = $true
-$script:grafLink.Font = $script:fKlein
-$script:grafLink.LinkColor = $script:kPetrol
-$script:grafLink.ActiveLinkColor = $script:kOranje
-$script:grafLink.LinkBehavior = 'HoverUnderline'
+# Grafieken tonen: een vast pictogram rechtsboven (een klein grafiekje), alleen zichtbaar als de
+# grafieken verborgen zijn. Verbergen gaat door op een grafiek te klikken.
+$script:grafLink = New-GladPaneel
+$script:grafLink.Size = New-Object System.Drawing.Size((S 46), (S 34))
+$script:grafLink.BackColor = $script:kWit
+$script:grafLink.Cursor = [System.Windows.Forms.Cursors]::Hand
+$script:grafLink.Tag = @{ Over = $false }
+$script:grafLink.add_MouseEnter({ $script:grafLink.Tag.Over = $true; $script:grafLink.Invalidate() })
+$script:grafLink.add_MouseLeave({ $script:grafLink.Tag.Over = $false; $script:grafLink.Invalidate() })
+$script:grafLink.add_Paint({
+    param($afz, $e)
+    try {
+        $g = $e.Graphics
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $w = $afz.ClientSize.Width; $h = $afz.ClientSize.Height
+        $over = $afz.Tag.Over
+        $vlak = New-Object System.Drawing.SolidBrush($(if ($over) { $script:kTintBlauw } else { $script:kWit }))
+        $g.FillRectangle($vlak, 0, 0, $w, $h)
+        $rand = New-Object System.Drawing.Pen($(if ($over) { $script:kOranje } else { $script:kDonkerblauw }), [single](1.5 * $script:schaal))
+        $g.DrawRectangle($rand, 1, 1, $w - 3, $h - 3)
+        # Een lijn die op en neer gaat, zoals in Taakbeheer
+        $f = [Math]::Min($w, $h) / 34.0
+        $pt = @(@(6, 24), @(13, 17), @(18, 21), @(24, 10), @(30, 15), @(38, 7))
+        $punten = [System.Drawing.PointF[]]@($pt | ForEach-Object { New-Object System.Drawing.PointF([single]($_[0] * $w / 46.0), [single]($_[1] * $h / 34.0)) })
+        $vulPunten = New-Object System.Collections.Generic.List[System.Drawing.PointF]
+        $vulPunten.AddRange($punten)
+        $vulPunten.Add((New-Object System.Drawing.PointF($punten[-1].X, [single]($h - 5))))
+        $vulPunten.Add((New-Object System.Drawing.PointF($punten[0].X, [single]($h - 5))))
+        $kwast = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(60, $script:kOranje))
+        $g.FillPolygon($kwast, $vulPunten.ToArray())
+        $lijn = New-Object System.Drawing.Pen($script:kOranje, [single](2.2 * $f))
+        $lijn.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        $g.DrawLines($lijn, $punten)
+        $vlak.Dispose(); $rand.Dispose(); $kwast.Dispose(); $lijn.Dispose()
+    } catch { }
+})
+$script:grafLink.add_Click({ Set-Grafieken $true })
 $kop.Controls.Add($script:grafLink)
+$script:tipsGraf.SetToolTip($script:grafLink, 'Prestatiegrafieken tonen (processor, geheugen, schijf en netwerk)')
+
 function Set-Grafieken([bool]$Aan) {
     $script:instellingen.Grafieken = $Aan
     foreach ($p in $script:grafieken) { $p.Visible = $Aan }
     # De link staat alleen rechtsboven als de grafieken verborgen zijn; verbergen gaat door op een grafiek te klikken
-    $script:grafLink.Text = 'Prestatiegrafieken tonen'
     $script:grafLink.Visible = -not $Aan
     $script:grafPauze = $false
     $script:netVorig = Get-NetwerkBytes; $script:netTijd = Get-Date
     Set-KopIndeling
 }
-$script:grafLink.add_LinkClicked({ Set-Grafieken (-not $script:instellingen.Grafieken) })
 
 function Set-KopIndeling {
     $w = $script:kop.ClientSize.Width
@@ -3865,7 +3975,7 @@ function Set-KopIndeling {
     }
     $links = $script:logoPaneel.Right + (S 22)
     $linkX = $w - $rechts - $script:grafLink.Width
-    $script:grafLink.Location = New-Object System.Drawing.Point($linkX, (S 8))
+    $script:grafLink.Location = New-Object System.Drawing.Point($linkX, (S 12))
     $eind = $(if ($script:instellingen.Grafieken) { $x - (S 16) } else { $linkX - (S 16) })
     $breed = [Math]::Max((S 120), $eind - $links)
     for ($i = 0; $i -lt 3; $i++) { $script:hwLabels[$i].SetBounds($links, ((S 14) + $i * (S 22)), $breed, (S 20)) }
