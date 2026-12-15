@@ -1,7 +1,8 @@
 {
-    "versie":  "2.37",
+    "versie":  "2.38",
+    "naam":  "0.66",
     "datum":  "15-12-2026",
-    "sha256":  "2f8e0ce5903e66cd391dcf6aeab5e84cfb79143e2a74abc5497b880496e9a497",
-    "handtekening":  "X9/taJ6I8SY16q6PyD5u0KfhY29WsQ32FviUHSWO+jmhl9qRqIC60VTYt+kvVpa+rvQiEnt5jaWUfMj+DyC6DoRu9dLiiW5sgSUyOAYibe+o+GGX2o+RAlyqEYEOUxFMnKIliY5FCv+90+Hx2hxUWH9NHY0ulFw+TJJVZoPIl9kt3S5ZvaNM+kSVZA66FL+cF/uvqjcP7CZwZKubGIoAhUy+9TSjnj/iSIDZxOV1ON3mG4QNU9Qz526rlcZLkYxv8rkkzMxeMkuoudpLl2YFjy6HOo9k6H84K3Gk9iESHSS0pJWr4ZBsPYzTIDND2kQqhHISlSekOrsdWQt3Pbo5gY9RTc8G0RfTxQz4aFpNKPxvXz9iHhJ3rAE/t+BHKMwTTVBzYkhjsFzf2ICxPI4FwaNiSCeFVBUTZNzYHCPDijvcVado55/d0R9kK8puCF72zPYIU8HoNLJEp49G0/HDYs1HMo8lnx6y/ErmXGsoRvfcZMiEu1aehIYHkU4XXTtF",
+    "sha256":  "71c845f5cc4bc35f7037cee264c162efd9ff866644da29b187f51f19d617f1bc",
+    "handtekening":  "Zp/RAL/ii8z+DFQ9Yar+mLi/1J/WWxSrejKvMYRSoMfWKL87yCc2O348icuxsMwtGFTVXYMew6sac97qBt7Dxy/EN7n6fe8YgAvfgtbrGZdaf4dVEFiKtfi37u3aBJB/nvz4y/Nay0TKFdJ9Fkz8XgRypA3ewzkZwwmqOKlnH4yTbD4y39vsvXJoUY//UpFCiyg0+3p+Fi5MkGSOt3g87z3In+kd81MhuPSP40xr/SyBdvfIqU1U+54zsjVecqtRVGmXheR8lizKTnbhdjQ3j1T/nrBgwjPKAtEX932e2IguZ9NyFkRN6z9nTu+CzXuOP2jMUkWb9ZskgI9u79J3rN2lx18QMY4M6qazDexg15X/WQPX9QFLYej7FplEAIUalaG8o7IbjuEs4toK57WEHfvJrZf3lkj1kOKg8uqMjLAYFaqWvtxqZuSrBOC79HquND7hWuqZGYFCuCzBqsRY12q/lrVhGhKQkl5Xn9rrOYMo3ZWFuDFOVFYcSzx4yIPX",
     "sleutel":  "7925b9a49db76315"
 }
