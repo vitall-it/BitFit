@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.66 (15-12-2026) - VitAll IT
+    BitFit 0.67 (15-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,8 +22,8 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.38'
-$script:versieNaam = '0.66'
+$script:versie = '2.39'
+$script:versieNaam = '0.67'
 $script:versieDatum = '15-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -4883,7 +4883,7 @@ $zij.BackColor = $script:kDonkerblauw
 
 $zijOnder = New-Object System.Windows.Forms.Panel
 $zijOnder.Dock = 'Bottom'
-$zijOnder.Height = 208
+$zijOnder.Height = 230
 $zijOnder.BackColor = $script:kDonkerblauw
 $zijOnder.Padding = New-Object System.Windows.Forms.Padding(20, 8, 12, 10)
 
@@ -5033,6 +5033,33 @@ $rapLink.Padding = New-Object System.Windows.Forms.Padding(0, 0, 14, 0)
 $linkRij.Controls.Add($script:meerLink)
 $linkRij.Controls.Add($rapLink)
 
+# Suggestie of probleem: opent een nieuwe e-mail aan VitAll IT in het eigen mailprogramma
+$script:beheerAdres = 'beheer@vitall.nu'
+function Open-Suggestie {
+    $winTekst = ''
+    try {
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $winTekst = '{0} {1} (build {2})' -f ([string]$cv.ProductName -replace 'Windows 10', $(if ([int]$cv.CurrentBuildNumber -ge 22000) { 'Windows 11' } else { 'Windows 10' })), $cv.DisplayVersion, $cv.CurrentBuildNumber
+    } catch { }
+    $onderwerp = "BitFit $script:versieNaam: suggestie of vraag"
+    $tekst = "Mijn suggestie of vraag:`r`n`r`n`r`n`r`n---`r`nBitFit $script:versieNaam (intern $script:versie)`r`n$winTekst"
+    $uri = 'mailto:{0}?subject={1}&body={2}' -f $script:beheerAdres, [uri]::EscapeDataString($onderwerp), [uri]::EscapeDataString($tekst)
+    Write-Log 'Suggestie: nieuwe e-mail geopend.'
+    try {
+        # Via Verkenner, zodat het mailprogramma als de gewone gebruiker start (BitFit zelf draait als beheerder)
+        Start-Process explorer.exe -ArgumentList ('"{0}"' -f $uri) -ErrorAction Stop
+    } catch {
+        try { Start-Process $uri -ErrorAction Stop } catch {
+            try { Set-Clipboard -Value $script:beheerAdres } catch { }
+            Show-Melding "Er is geen mailprogramma ingesteld. Het adres $($script:beheerAdres) staat op het klembord: plak het in je e-mail."
+        }
+    }
+}
+$sugLink = New-ZijLink 'Suggestie of vraag? Mail VitAll IT' { Invoke-Veilig { Open-Suggestie } }
+$sugLink.Font = $script:fKlein
+$sugLink.LinkColor = $script:kLichtblauw
+$script:tipsZij.SetToolTip($sugLink, "Opent een nieuwe e-mail aan $($script:beheerAdres) in je eigen mailprogramma, met de versie van BitFit en Windows erin.`r`nEr wordt niets automatisch verstuurd.")
+$zijOnder.Controls.Add($sugLink)
 $zijOnder.Controls.Add($linkRij)
 $zijOnder.Controls.Add($script:weekVink)
 $zijOnder.Controls.Add($alleenBestaand)
