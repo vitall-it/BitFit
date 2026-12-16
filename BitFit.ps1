@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.76 (16-12-2026) - VitAll IT
+    BitFit 0.77 (16-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -89,8 +89,8 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.48'
-$script:versieNaam = '0.76'
+$script:versie = '2.49'
+$script:versieNaam = '0.77'
 $script:versieDatum = '16-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -6600,6 +6600,10 @@ $form.add_Shown({
     }
 })
 
+# Het opstartscherm moet weg vóór ShowDialog. ShowDialog maakt het actieve venster de eigenaar van het
+# hoofdvenster; was dat het opstartscherm, dan sloot Windows het hoofdvenster mee zodra het opstartscherm
+# dichtging (0.76: opstartscherm even te zien, daarna niets).
+if ($script:opstartScherm) { try { $script:opstartScherm.Close(); $script:opstartScherm.Dispose() } catch { }; $script:opstartScherm = $null }
 [void]$form.ShowDialog()
 $script:animKlok.Stop()
 $script:secKlok.Stop()
