@@ -1,9 +1,9 @@
 {
-    "versie":  "2.46",
-    "naam":  "0.74",
+    "versie":  "2.48",
+    "naam":  "0.76",
     "datum":  "16-12-2026",
-    "sha256":  "a3b614bdd329e467ade427bdb4e3d1b694020f81dfc3046291232c313a97772d",
-    "handtekening":  "KdIWJNNf2MgWamJ1/eRDVf5M3WY2aFApTuQ/HeZnYpPFA/Cm6KSi8H6ohFaet3GZP0oIFTft16nt+Ejptq/LCfHxFJp4SZ6hZbw8A0zrcWDCrlo/oScsee9Sp62gphTVUjo3UOOXYjY1wO0P+B3aEof6otqQeitf/4Kz9h8CGKlJ/rRbJ24Q8YyA114o/GMQgcaC730r2C05/A9C3xhtuMnN+8ye5ykt5FsuZyFsqh9JuAtR1Woq9ehINPlGOSCvQDABDgiC3wfsIL40xfdusjms4YWPzy2ok9MADGkDQzelQYb0csDSEFreSB0fFj/gUlYpzcpvky3VKgl8iEExWXVYbm3oMh73A/kw4vw9BC7qx7pwU8bHnnWMTL1/s3qZ3tZ8XRofNuohOqBFg2pVCCH0xW/nQA9R5/HCLkTNx4FYQj3UWWSZY1wZ05Gcc7oBHi4ChQtld+MCVtg2SShFXY3hCx+/427PvRNmYctIcfFA1oudKn/wfO6o7Z+BlHuK",
+    "sha256":  "763d6a2a9b845d28e09c2a33215fea01929a8e352d9177dd46d0460805e7a6a5",
+    "handtekening":  "C4YXsOrrQTQ1S8doH38+ZZQ2g7vto833y1C1Z0DfxJH9PzvGBp8wYrzwYTfuH5b9/0QC0WSXPiHO8FFtNi3hkO6yWFrtMMHKb0kZfY7lpWe2tWbc2yw82AE+OilvdurHKIjWcbdpxAj4Wb8lEis+bbURTrmD/DFhCndI9p/Ui/a+3C71i3g57vIfle3PlFCbKj0ExK1OBOU+C/YXOHQ9G/+Nt89Eomn1uLRQqivS6MEBXa2UAN4sWqpiLlG7/O86+IDpb1Q6cTnZXvIYiSQpCudy2SN7rNbYO6bcAqLbd326QccLfe+7QJOOVk94Be/jQeBnRsLnAaF1FCaiV//f9L3UTOQiLdphtGp91j9sDX62syDnmlGyjRVBLzKOgTonxn4vt97iS08IBRJH/971VxfPSpOAc7aPGBVY1j7m1UIJ7VmAWU4iPjnbf13w+My0Rl84AC4FmA+oLA6QAOlP2N+CiwIrSWz7sjarQNUpW63ydHCfVeK0/CBkEGnqW/h3",
     "sleutel":  "7925b9a49db76315",
-    "download":  "https://github.com/vitall-it/BitFit/releases/download/v0.74/BitFit.ps1"
+    "download":  "https://github.com/vitall-it/BitFit/releases/download/v0.76/BitFit.ps1"
 }

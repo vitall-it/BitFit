@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.74 (16-12-2026) - VitAll IT
+    BitFit 0.76 (16-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -19,11 +19,78 @@ param(
     [switch]$GeenUpdate
 )
 
+# ------------------------------------------------------------------ opstartscherm
+# PowerShell leest een script helemaal in voordat het iets doet; bij BitFit duurt dat een paar seconden.
+# Daarom staat de eigenlijke code hieronder als tekst: dit korte begin is meteen gelezen, toont het
+# logo, en laat daarna pas de rest inlezen.
+$script:bitfitPad = $PSCommandPath
+$script:bitfitMap = $PSScriptRoot
+
+# Niet als administrator gestart? Dan eerst opnieuw starten (anders twee keer een opstartscherm)
+$beheerder = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $beheerder -and $PSCommandPath) {
+    $extra = ''
+    if ($Bijwerken) { $extra += ' -Bijwerken' }
+    if ($Stil) { $extra += ' -Stil' }
+    if ($GeenUpdate) { $extra += ' -GeenUpdate' }
+    try { Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$extra" } catch { }
+    exit
+}
+
+$script:opstartScherm = $null
+if (-not ($Bijwerken -and $Stil)) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        # Eigen taakbalk-identiteit: moet vóór het eerste venster (zie ook Set-TaakbalkId verderop)
+        try {
+            $an = New-Object System.Reflection.AssemblyName('BitFitTaakbalk')
+            $asm = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($an, [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+            $tb = $asm.DefineDynamicModule('BitFitTaakbalk').DefineType('BitFitShell32', [System.Reflection.TypeAttributes]'Public, Class')
+            $mt = $tb.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll', [System.Reflection.MethodAttributes]'Public, Static, PinvokeImpl',
+                [System.Reflection.CallingConventions]::Standard, [int], [Type[]]@([string]), [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Unicode)
+            $mt.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+            [void]$tb.CreateType().GetMethod('SetCurrentProcessExplicitAppUserModelID').Invoke($null, @('VitAllIT.BitFit'))
+            $script:taakbalkGezet = $true
+        } catch { }
+        [System.Windows.Forms.Application]::EnableVisualStyles()
+        $sp = New-Object System.Windows.Forms.Form
+        $sp.FormBorderStyle = 'None'; $sp.StartPosition = 'CenterScreen'; $sp.ShowInTaskbar = $false; $sp.TopMost = $true
+        $sp.BackColor = [System.Drawing.Color]::White
+        $sp.Size = New-Object System.Drawing.Size(420, 190)
+        $logo = Join-Path $PSScriptRoot 'BitFit-logo-zonder-punten.png'
+        if (Test-Path -LiteralPath $logo) {
+            $pb = New-Object System.Windows.Forms.PictureBox
+            $pb.SizeMode = 'Zoom'; $pb.SetBounds(60, 34, 300, 90)
+            $pb.Image = [System.Drawing.Image]::FromStream((New-Object System.IO.MemoryStream(, [IO.File]::ReadAllBytes($logo))))
+            $sp.Controls.Add($pb)
+        } else {
+            $lt = New-Object System.Windows.Forms.Label
+            $lt.Text = 'BitFit'; $lt.Font = New-Object System.Drawing.Font('Segoe UI', 36, [System.Drawing.FontStyle]::Bold)
+            $lt.ForeColor = [System.Drawing.Color]::FromArgb(30, 67, 155); $lt.TextAlign = 'MiddleCenter'; $lt.SetBounds(0, 30, 420, 90)
+            $sp.Controls.Add($lt)
+        }
+        $lb = New-Object System.Windows.Forms.Label
+        $lb.Text = 'BitFit start...'; $lb.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+        $lb.ForeColor = [System.Drawing.Color]::FromArgb(56, 131, 158); $lb.TextAlign = 'MiddleCenter'; $lb.SetBounds(0, 130, 420, 24)
+        $sp.Controls.Add($lb)
+        $balk = New-Object System.Windows.Forms.Panel
+        $balk.BackColor = [System.Drawing.Color]::FromArgb(255, 127, 39); $balk.SetBounds(0, 184, 420, 6)
+        $sp.Controls.Add($balk)
+        $sp.Show(); $sp.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+        $script:opstartScherm = $sp
+    } catch { $script:opstartScherm = $null }
+}
+
+$script:bitfitCode = @'
 $ErrorActionPreference = 'Continue'
+# Het pad van BitFit.ps1 zet het opstartgedeelte; los gestart (tests) valt dit terug op het eigen pad
+if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
+if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.46'
-$script:versieNaam = '0.74'
+$script:versie = '2.48'
+$script:versieNaam = '0.76'
 $script:versieDatum = '16-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -31,13 +98,13 @@ $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 # ------------------------------------------------------------------ als administrator starten
 $script:isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $script:isAdmin -and $PSCommandPath) {
+if (-not $script:isAdmin -and $script:bitfitPad) {
     $extra = ''
     if ($Bijwerken) { $extra += ' -Bijwerken' }
     if ($Stil) { $extra += ' -Stil' }
     if ($GeenUpdate) { $extra += ' -GeenUpdate' }
     try {
-        Start-Process -FilePath $script:psExe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$extra"
+        Start-Process -FilePath $script:psExe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($script:bitfitPad)`"$extra"
     } catch { }
     exit
 }
@@ -50,8 +117,8 @@ $script:geenUpdate = [bool]$GeenUpdate
 $script:updateBasis = 'https://raw.githubusercontent.com/vitall-it/BitFit/main/'
 $script:updateSleutel = '<RSAKeyValue><Modulus>zdmOwT85Rz2FA/p3nVR8t/dqkY7xQSg7cB0I+G6NkgwNt7UDs9C+jPDBOevTi2Xwy2NRRorn0mE4t3XnYjn24P2Bic7RWBRwMmx1T550fdiC6AtcWh0lkSYIw7EiXuHpwF7w1UggtxmpZzrIns7+h7BkDP6P5IfG/SyiL3OqVSi/VIKKhN5sP9Ia3rDO+Q9MxcARRqQbfSHY7fnB868wYBz72Xb1QqLYXK5j3GGP2qkfcVMrzOm55C6X/K/zBodnup3kkZVSttTQFDaPkHpRieu8D8/JrC03wYrTBGdUmir6soaOMCYfm0afDh/8G70SCh3YPLkkAOFM2sFn3IcJ8DKI7Eib3Kf+NNENwf5aKnWNCxKU14b+K7i70WQQ6w5HeXlvYZWGF0Uh68BL8n6U7VrpwAVTwRz6dtE8oGhl+hao1trybGmm6g8IwqFe49R+oWVAYUqF9YlNKPLRZu/0SzTbvf4Aar/Rj1GeYaqmVHBOmP5cjN6K+lcKDxR+6wrB</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
 $script:startBijwerken = [bool]$Bijwerken
-$script:map  = $PSScriptRoot
-if (-not $script:map) { $script:map = Split-Path -Parent $PSCommandPath }
+$script:map  = $script:bitfitMap
+if (-not $script:map -and $script:bitfitPad) { $script:map = Split-Path -Parent $script:bitfitPad }
 
 # ------------------------------------------------------------------ andere BitFit-vensters sluiten
 # Er mag maar een BitFit tegelijk draaien. Een nieuw venster sluit oudere vensters af.
@@ -428,6 +495,7 @@ function Update-ModuleLijst($Module) {
         $filter = $Module.Filter
         $taken = @($Module.Taken | Where-Object { & $filter $_ })
         if ($Module.Sorteer) { $taken = @(& $Module.Sorteer $taken) }
+        $taken = @(Select-Ingeklapt $Module $taken)
         $groepen = @{}
         foreach ($g in $Module.Groepen) {
             $sleutel = $g[0]
@@ -439,7 +507,7 @@ function Update-ModuleLijst($Module) {
         }
         $items = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
         foreach ($t in $taken) {
-            $it = New-Object System.Windows.Forms.ListViewItem([string]$t.Titel)
+            $it = New-Object System.Windows.Forms.ListViewItem($(if ($t.PSObject.Properties['InklapTitel'] -and $t.InklapTitel) { [string]$t.InklapTitel } else { [string]$t.Titel }))
             $it.UseItemStyleForSubItems = $false
             foreach ($k in $t.Kolommen) { [void]$it.SubItems.Add([string]$k) }
             for ($k = $t.Kolommen.Count; $k -lt ($Module.Kolommen.Count - 3); $k++) { [void]$it.SubItems.Add('') }
@@ -460,6 +528,104 @@ function Update-ModuleLijst($Module) {
     Hide-AdviesVinkjes $Module
     Show-Details $Module $null
     Update-Tellers
+    if ($Module.Extra['NaLijst']) { try { & $Module.Extra['NaLijst'] } catch { } }
+}
+
+# --- Direct openen: de laatste uitslag van elk onderdeel bewaren en bij het starten meteen tonen,
+# terwijl BitFit op de achtergrond opnieuw kijkt. Een bewaarde regel is alleen om te lezen (geen vinkje);
+# zodra de nieuwe uitslag er is, wordt hij vervangen.
+function Get-MomentPad($Module) { Join-Path $script:werkMap "laatste-$($Module.Sleutel).xml" }
+
+function Save-Momentopname($Module) {
+    try {
+        $rijen = @(foreach ($t in $Module.Taken) {
+            $d = $t.Data
+            @{
+                Groep = [string]$t.Groep; Titel = [string]$t.Titel; Kolommen = [string[]]@($t.Kolommen); Toelichting = [string]$t.Toelichting
+                Volgorde = $(if ($d -is [hashtable]) { $d['Volgorde'] } else { $null }); Impact = $(if ($d -is [hashtable]) { [string]$d['Impact'] } else { '' })
+                Rood = [bool]@($t.Kleuren | Where-Object { $_ -and $_[0] -eq 0 }).Count
+                Achtergrond = $(if ($t.Achtergrond -is [System.Drawing.Color]) { $t.Achtergrond.ToArgb() } else { $null })
+                Grijs = [bool]$t.Grijs
+            }
+        })
+        if (-not (Test-Path -LiteralPath $script:werkMap)) { [void](New-Item -ItemType Directory -Path $script:werkMap -Force) }
+        @{ Datum = (Get-Date); Rijen = $rijen } | Export-Clixml -LiteralPath (Get-MomentPad $Module) -Depth 5
+    } catch { Write-Log "Uitslag bewaren ($($Module.Naam)): $($_.Exception.Message)" }
+}
+
+function Restore-Momentopname($Module) {
+    $pad = Get-MomentPad $Module
+    if (-not (Test-Path -LiteralPath $pad)) { return $false }
+    try {
+        $m = Import-Clixml -LiteralPath $pad
+        $datum = [datetime]$m.Datum
+        if ($datum -lt (Get-Date).AddDays(-14)) { return $false }
+        $Module.Taken.Clear()
+        $kop = "(Uitslag van {0:dd-MM HH:mm}. BitFit kijkt opnieuw; daarna kun je hier weer iets aanvinken.)`r`n`r`n" -f $datum
+        foreach ($r in @($m.Rijen)) {
+            $kl = @(); if ($r.Rood) { $kl += , @(0, $script:kHoog, $true) }
+            New-Taak -Module $Module -Groep ([string]$r.Groep) -Titel ([string]$r.Titel) -Toelichting ($kop + [string]$r.Toelichting) -Kolommen @($r.Kolommen) `
+                -Data @{ Volgorde = $r.Volgorde; Impact = [string]$r.Impact; Voorlopig = $true } -Kleuren $kl -Grijs ([bool]$r.Grijs) `
+                -Achtergrond $(if ($null -ne $r.Achtergrond) { [System.Drawing.Color]::FromArgb([int]$r.Achtergrond) } else { $null })
+        }
+        $Module.Extra['Voorlopig'] = $datum
+        $Module.Info = 'Uitslag van {0:dd-MM HH:mm}; BitFit kijkt opnieuw...' -f $datum
+        Update-ModuleLijst $Module
+        if ($Module.InfoLabel) { $Module.InfoLabel.Text = $Module.Info; $Module.InfoLabel.ForeColor = $script:kPetrol }
+        return $true
+    } catch { Write-Log "Bewaarde uitslag laden ($($Module.Naam)): $($_.Exception.Message)"; return $false }
+}
+
+# --- Inklappen: subregels (titel begint met ↳) horen bij de regel erboven. Ingeklapt tenzij een subregel
+# snelheidswinst Hoog heeft. Klikken op de hoofdregel klapt open of dicht. Bij sorteren op winst: alles plat.
+function Select-Ingeklapt($Module, $Taken) {
+    $aan = [bool]$Module.Extra['Inklappen'] -and -not ($Module.Extra['InklapUit'] -and (& $Module.Extra['InklapUit']))
+    if (-not $Module.Extra['Uitgeklapt']) { $Module.Extra['Uitgeklapt'] = @{} }
+    $open = $Module.Extra['Uitgeklapt']
+    # Eerst ouders en kinderen bepalen
+    $volg = New-Object System.Collections.Generic.List[object]
+    $huidig = $null
+    foreach ($t in $Taken) {
+        $isKind = ([string]$t.Titel) -match ('^\s*' + [char]0x21B3)
+        if ($isKind -and $huidig) { $huidig.Kids.Add($t); continue }
+        $huidig = @{ Ouder = $t; Kids = (New-Object System.Collections.Generic.List[object]) }
+        $volg.Add($huidig)
+        if ($isKind) { $huidig = $null }
+    }
+    $uit = New-Object System.Collections.Generic.List[object]
+    foreach ($g in $volg) {
+        $t = $g.Ouder; $kids = $g.Kids
+        $sleutel = '{0}|{1}' -f $t.Groep, $(if ($t.Data -and $t.Data.Volgorde) { $t.Data.Volgorde } else { $t.Titel })
+        $isOpen = $true
+        if ($aan -and $kids -and $kids.Count) {
+            if ($open.ContainsKey($sleutel)) { $isOpen = [bool]$open[$sleutel] }
+            else { $isOpen = [bool]@($kids | Where-Object { $_.Data -and [string]$_.Data.Impact -eq 'Hoog' }).Count }
+        }
+        $pijl = $(if (-not $aan) { '' } elseif ($kids -and $kids.Count) { $(if ($isOpen) { [string][char]0x25BE + ' ' } else { [string][char]0x25B8 + ' ' }) } else { '    ' })
+        $t | Add-Member -NotePropertyName InklapTitel -NotePropertyValue $(if ($aan) { $pijl + ([string]$t.Titel).TrimStart() } else { '' }) -Force
+        $t | Add-Member -NotePropertyName InklapSleutel -NotePropertyValue $(if ($aan -and $kids -and $kids.Count) { $sleutel } else { '' }) -Force
+        $t | Add-Member -NotePropertyName InklapOpen -NotePropertyValue $isOpen -Force
+        $uit.Add($t)
+        if ($kids) {
+            foreach ($k in $kids) {
+                $k | Add-Member -NotePropertyName InklapTitel -NotePropertyValue $(if ($aan) { '        ' + ([string]$k.Titel).TrimStart() } else { '' }) -Force
+                $k | Add-Member -NotePropertyName InklapSleutel -NotePropertyValue '' -Force
+                if ($isOpen) { $uit.Add($k) }
+            }
+        }
+    }
+    return $uit.ToArray()
+}
+
+function Switch-Inklap($Module, $Taak) {
+    if (-not $Taak.PSObject.Properties['InklapSleutel'] -or -not $Taak.InklapSleutel) { return }
+    $lv = $Module.Lv
+    $top = 0; try { if ($lv.TopItem) { $top = $lv.TopItem.Index } } catch { }
+    $Module.Extra['Uitgeklapt'][$Taak.InklapSleutel] = -not [bool]$Taak.InklapOpen
+    Update-ModuleLijst $Module
+    try { if ($lv.Items.Count) { $lv.TopItem = $lv.Items[[Math]::Min($top, $lv.Items.Count - 1)] } } catch { }
+    if ($Taak.Item) { $Taak.Item.Selected = $true; $Taak.Item.Focused = $true }
+    Show-Details $Module $Taak
 }
 
 # Regels die BitFit niet kan uitvoeren (adviezen, zoals hardware-upgrades) krijgen geen selectievakje.
@@ -560,6 +726,7 @@ function Update-Tellers {
             $script:knopStart.Enabled = ($totaal -gt 0 -and -not $script:uitvoeren)
         }
     }
+    if ($script:knopSnel) { $script:knopSnel.Visible = -not $script:uitvoeren; $script:knopSnel.Enabled = -not $script:uitvoeren -and -not $script:wachtendeStart }
     Update-Voortgang
 }
 
@@ -680,16 +847,38 @@ $script:modVerwijderen.Groepen = @(@('Programma', 'Programma''s'), @('Store-app'
 $script:modVerwijderen.Legenda = "Vink aan wat weg mag en klik op Alleen dit onderdeel uitvoeren, of op Alles starten.`r`n`r`n" +
     "Bij een programma opent zijn eigen verwijderprogramma; volg de stappen daarin. Met 'Stil verwijderen' gebeurt het waar mogelijk zonder vragen.`r`n" +
     "Gele regels zijn runtimes, drivers, beveiliging, Windows-onderdelen of fabrikant-software: die kun je verwijderen, maar denk eerst na.`r`n" +
-    "Klik op een kolomkop om te sorteren."
+    "Klik op een kolomkop om te sorteren.`r`n`r`n" +
+    "Verborgen: runtimes en onderdelen van Windows die andere software nodig heeft, plus wat je zelf verbergt (rechtermuisknop > Verbergen). Vink 'Verborgen tonen' aan om ze te zien."
 $script:zoekTekst = ''
+$script:toonVerborgen = $false
 $script:toonStore = $true
 $script:stilVerwijderen = $false
 $script:swSorteerVeld = 'Naam'
 $script:swSorteerAflopend = $false
 
+# Verborgen: runtimes en Windows-onderdelen (die horen er te blijven) en wat de gebruiker zelf verbergt
+function Test-Verborgen($t) {
+    if ([string]$t.Data.LetOp -match '^(runtime|onderdeel van Windows)') { return $true }
+    $lijst = @($script:instellingen['VerborgenSoftware'])
+    return ($lijst -contains [string]$t.Data.Naam)
+}
+function Set-Verborgen([object[]]$Taken, [bool]$Aan) {
+    $lijst = New-Object System.Collections.Generic.List[string]
+    foreach ($n in @($script:instellingen['VerborgenSoftware'])) { if ($n -and -not $lijst.Contains([string]$n)) { $lijst.Add([string]$n) } }
+    foreach ($t in $Taken) {
+        $n = [string]$t.Data.Naam
+        if ($Aan) { if (-not $lijst.Contains($n)) { $lijst.Add($n) }; Set-Gekozen $t $false }
+        else { [void]$lijst.Remove($n) }
+    }
+    $script:instellingen['VerborgenSoftware'] = [object[]]$lijst.ToArray()
+    Save-Instellingen
+    Update-ModuleLijst $script:modVerwijderen
+}
+
 $script:modVerwijderen.Filter = {
     param($t)
     if (-not $script:toonStore -and $t.Data.Type -eq 'Store-app') { return $false }
+    if (-not $script:toonVerborgen -and (Test-Verborgen $t)) { return $false }
     $z = $script:zoekTekst
     if (-not $z) { return $true }
     return (([string]$t.Data.Naam).IndexOf($z, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
@@ -1105,10 +1294,26 @@ function Start-SoftwareScan {
     $M.Scannen = $true
     $M.Extra.Start = Get-Date
     $M.Extra.Grootte = $null
-    if ($M.InfoLabel) { $M.InfoLabel.Text = 'Lijst met software laden...'; $M.InfoLabel.ForeColor = $script:kPetrol }
+    if ($M.InfoLabel -and -not $M.Extra['Voorlopig']) { $M.InfoLabel.Text = 'Lijst met software laden...'; $M.InfoLabel.ForeColor = $script:kPetrol }
     $code = "param(`$regels)`n`$script:letOpRegels = `$regels`nfunction Update-Scherm { }`n" + (Get-FunctieCode @('Get-LetOp', 'Get-Software')) + "`nGet-Software"
     $M.Extra.Zoek = Start-InWerkruimte $script:rsSW ([scriptblock]::Create($code)) @(, $script:letOpRegels)
     Update-Tellers
+}
+
+# Bij het starten: de bewaarde lijst meteen tonen (met alles erop en eraan, dus aanvinken kan meteen)
+function Restore-SoftwareCache {
+    $M = $script:modVerwijderen
+    $pad = Join-Path $script:werkMap 'laatste-software.xml'
+    if (-not (Test-Path -LiteralPath $pad)) { return }
+    try {
+        $item = Get-Item -LiteralPath $pad
+        if ($item.LastWriteTime -lt (Get-Date).AddDays(-14)) { return }
+        Build-SoftwareTaken @(Import-Clixml -LiteralPath $pad)
+        $M.Extra['Voorlopig'] = $item.LastWriteTime
+        $M.Info = 'Lijst van {0:dd-MM HH:mm}; BitFit leest hem opnieuw in...' -f $item.LastWriteTime
+        Update-ModuleLijst $M
+        if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kPetrol }
+    } catch { Write-Log "Bewaarde softwarelijst laden: $($_.Exception.Message)" }
 }
 
 # Wordt elke seconde aangeroepen
@@ -1122,7 +1327,10 @@ function Test-SoftwareScan {
             $M.Info = "De lijst kon niet worden ingelezen: $($r.Fout)"
         } else {
             Build-SoftwareTaken $r.Uit
+            # Bewaren, zodat de lijst bij de volgende start meteen klaarstaat
+            try { if (-not (Test-Path -LiteralPath $script:werkMap)) { [void](New-Item -ItemType Directory -Path $script:werkMap -Force) }; @($r.Uit) | Export-Clixml -LiteralPath (Join-Path $script:werkMap 'laatste-software.xml') -Depth 4 } catch { }
         }
+        $M.Extra['Voorlopig'] = $null
         $M.Gescand = $true
         Update-ModuleLijst $M
         if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
@@ -1336,6 +1544,8 @@ $script:modHardware.Legenda = "Alleen advies: dit doe je zelf (of laat je doen).
     "Bij sommige regels staat rechts een knop, bijvoorbeeld om de snelheid van je schijven te meten. Dubbelklikken op zo'n regel werkt ook."
 # Standaard op volgorde van onderdelen; na een klik op de kolomkop Snelheidswinst op winst
 $script:hwSorteer = ''
+$script:modHardware.Extra['Inklappen'] = $true
+$script:modHardware.Extra['InklapUit'] = { $script:hwSorteer -ne '' }
 $script:modHardware.Sorteer = {
     param($taken)
     $rang = @{ 'Hoog' = 0; 'Middel' = 1; 'Klein' = 2; 'Geen' = 3 }
@@ -1578,7 +1788,67 @@ $actDism = {
     param($d)
     $code = Invoke-ProgrammaWacht -Bestand "$env:windir\System32\dism.exe" -Argumenten '/Online /Cleanup-Image /StartComponentCleanup'
     if ($code -ne 0) { throw "DISM gaf foutcode $code" }
+    # De bewaarde meting klopt nu niet meer; de volgende keer opnieuw meten
+    $script:instellingen['OnderdelenDatum'] = $null; Save-Instellingen
     'Oude versies van Windows-onderdelen opgeruimd.'
+}
+
+# --- Hoeveel ruimte levert 'oude versies van Windows-onderdelen opruimen' op?
+# DISM /AnalyzeComponentStore duurt een tot twee minuten; daarom op de achtergrond, eens per week, en bewaard.
+$script:blokOnderdelen = {
+    $uit = (& "$env:windir\System32\dism.exe" /Online /Cleanup-Image /AnalyzeComponentStore /English 2>&1 | Out-String)
+    $naarBytes = { param($regel) if ($regel -match ':\s*([\d.,]+)\s*(GB|MB|KB|bytes)') { $g = [double]($Matches[1] -replace ',', ''); switch ($Matches[2]) { 'GB' { $g * 1GB } 'MB' { $g * 1MB } 'KB' { $g * 1KB } default { $g } } } else { $null } }
+    $terug = 0.0; $gevonden = $false; $pak = $null; $aanb = ''; $totaal = $null
+    foreach ($regel in ($uit -split "`r?`n")) {
+        if ($regel -match '^\s*Backups and Disabled Features' -or $regel -match '^\s*Cache and Temporary Data') { $b = & $naarBytes $regel; if ($null -ne $b) { $terug += $b; $gevonden = $true } }
+        elseif ($regel -match '^\s*Actual Size of Component Store') { $totaal = & $naarBytes $regel }
+        elseif ($regel -match '^\s*Number of Reclaimable Packages\s*:\s*(\d+)') { $pak = [int]$Matches[1] }
+        elseif ($regel -match '^\s*Component Store Cleanup Recommended\s*:\s*(\w+)') { $aanb = $Matches[1] }
+    }
+    if (-not $gevonden) { return $null }
+    [pscustomobject]@{ Terug = $terug; Totaal = $totaal; Pakketten = $pak; Aanbevolen = ($aanb -eq 'Yes'); Datum = (Get-Date).ToString('s') }
+}
+
+function Get-OnderdelenMeting {
+    try {
+        $c = $script:instellingen['OnderdelenCache']; $d = [string]$script:instellingen['OnderdelenDatum']
+        if ($c -and $d -and [datetime]::Parse($d, [Globalization.CultureInfo]::InvariantCulture) -gt (Get-Date).AddDays(-7)) { return $c }
+    } catch { }
+    return $null
+}
+
+# Na het opstarten (als de software is ingelezen) starten, alleen als de bewaarde meting ouder is dan een week
+function Start-OnderdelenMeting {
+    if (-not $script:isAdmin -or $script:onderdelenTaak -or (Get-OnderdelenMeting)) { return }
+    try {
+        $script:onderdelenRs = New-Werkruimte
+        $script:onderdelenTaak = Start-InWerkruimte $script:onderdelenRs $script:blokOnderdelen
+        Write-Log 'Oude Windows-onderdelen: meten op de achtergrond gestart.'
+    } catch { $script:onderdelenTaak = $null }
+}
+
+# Elke seconde (klok): klaar? Dan bewaren en de regel in Windows versnellen bijwerken
+function Test-OnderdelenMeting {
+    $t = $script:onderdelenTaak
+    if (-not $t -or -not $t.Handle.IsCompleted) { return }
+    $script:onderdelenTaak = $null
+    $r = Receive-Werkruimte $t
+    try { $script:onderdelenRs.Dispose() } catch { }
+    $m = $(if ($r.Uit.Count) { $r.Uit[0] } else { $null })
+    if (-not $m) { Write-Log "Oude Windows-onderdelen: meten gaf geen uitslag. $($r.Fout)"; return }
+    $script:instellingen['OnderdelenCache'] = $m; $script:instellingen['OnderdelenDatum'] = $m.Datum; Save-Instellingen
+    Write-Log ("Oude Windows-onderdelen: ca. {0} op te ruimen ({1} pakketten, opruimen aanbevolen: {2})" -f (Format-Grootte ([double]$m.Terug)), $m.Pakketten, $m.Aanbevolen)
+    $tk = @($script:modVersnellen.Taken | Where-Object { [string]$_.Titel -like 'Oude versies van Windows-onderdelen*' } | Select-Object -First 1)
+    if ($tk.Count -and -not $script:uitvoeren -and $tk[0].Status -ne 'Gedaan') {
+        $tk[0].Titel = 'Oude versies van Windows-onderdelen opruimen (ca. {0})' -f (Format-Grootte ([double]$m.Terug))
+        $tk[0].Toelichting = (Get-OnderdelenTekst $m) + $script:onderdelenExtra
+        Update-ModuleLijst $script:modVersnellen
+    }
+}
+
+function Get-OnderdelenTekst($m) {
+    if (-not $m) { return 'Ruimt met DISM vervangen versies van Windows-onderdelen op. Duurt 5 tot 30 minuten. Hoeveel ruimte het oplevert, meet BitFit op de achtergrond (een tot twee minuten); daarna staat het in de titel. Daarna kun je reeds geinstalleerde updates niet meer verwijderen.' }
+    'Ruimt met DISM vervangen versies van Windows-onderdelen op (de map WinSxS{0}). Gemeten op {1:dd-MM-yyyy}: ongeveer {2} terug te winnen{3}. Duurt 5 tot 30 minuten. Daarna kun je reeds geinstalleerde updates niet meer verwijderen.' -f $(if ($m.Totaal) { ", nu $(Format-Grootte ([double]$m.Totaal))" } else { '' }), [datetime]::Parse([string]$m.Datum, [Globalization.CultureInfo]::InvariantCulture), (Format-Grootte ([double]$m.Terug)), $(if ($null -ne $m.Pakketten) { "; $($m.Pakketten) oude pakketten" } else { '' })
 }
 
 $actSlaapstandUit = {
@@ -2402,9 +2672,25 @@ function Invoke-Analyse {
             }
         }
 
-        Add-Suggestie -Categorie 'Opslag' -Titel 'Oude versies van Windows-onderdelen opruimen' -Impact $(if ($sysVrijPct -lt 15) { 'Middel' } else { 'Klein' }) -Risico 'Laag' `
-            -Toelichting "Ruimt met DISM vervangen versies van Windows-onderdelen op. Duurt 5 tot 30 minuten. Hoeveel ruimte het oplevert, is vooraf niet te zeggen. Daarna kun je reeds geinstalleerde updates niet meer verwijderen.$extraTekst" `
-            -Actie $actDism -Admin
+        $od = Get-OnderdelenMeting
+        $script:onderdelenExtra = $extraTekst
+        if (-not $od) { Start-OnderdelenMeting }
+        if (-not $od -or [double]$od.Terug -ge 100MB) {
+            Add-Suggestie -Categorie 'Opslag' -Titel $(if ($od) { 'Oude versies van Windows-onderdelen opruimen (ca. {0})' -f (Format-Grootte ([double]$od.Terug)) } else { 'Oude versies van Windows-onderdelen opruimen (grootte wordt gemeten)' }) `
+                -Impact $(if ($od) { & $opruimImpact ([double]$od.Terug) } elseif ($sysVrijPct -lt 15) { 'Middel' } else { 'Klein' }) -Risico 'Laag' `
+                -Toelichting ((Get-OnderdelenTekst $od) + $extraTekst) -Actie $actDism -Admin
+        }
+
+        # Vorige Windows-installatie (na een grote Windows-update; Windows wist hem zelf na 10 dagen)
+        $oudWin = Join-Path $env:SystemDrive 'Windows.old'
+        if (Test-Path -LiteralPath $oudWin) {
+            $gOud = Get-MapGrootte $oudWin
+            if ($gOud -ge 500MB) {
+                Add-Suggestie -Categorie 'Opslag' -Titel "Vorige Windows-installatie verwijderen (Windows.old, ca. $(Format-Grootte $gOud))" -Impact (& $opruimImpact $gOud) `
+                    -Toelichting ("Na een grote Windows-update bewaart Windows de vorige versie in de map Windows.old ({0}), zodat je terug kunt. Windows wist die map zelf na ongeveer 10 dagen. Werkt alles goed, dan kun je hem eerder verwijderen: in Instellingen > Systeem > Opslag > Tijdelijke bestanden, vink 'Vorige Windows-installatie(s)' aan en klik op Bestanden verwijderen. Daarna kun je niet meer terug naar de vorige Windows-versie.{1}" -f (Format-Grootte $gOud), $extraTekst) `
+                    -Openen $openInstelling -Data @{ Uri = 'ms-settings:storagepolicies' } -OpenenTekst 'Opslag openen'
+            }
+        }
     }
 
     $hiber = Get-Item -LiteralPath "$env:SystemDrive\hiberfil.sys" -Force -ErrorAction SilentlyContinue
@@ -2854,11 +3140,11 @@ function Invoke-Analyse {
             $wifiNaam = @{ 'be' = 'wifi 7'; 'ax' = 'wifi 6/6E'; 'ac' = 'wifi 5'; 'n' = 'wifi 4'; 'g' = 'oude wifi (g)'; 'a' = 'oude wifi (a)'; 'b' = 'oude wifi (b)' }
             $nuTekst = $(if ($nuM.Success) { "Nu verbonden via $($wifiNaam[$nuM.Groups[1].Value])." } else { 'Nu niet via wifi verbonden.' })
             if ($soortWifi[$beste] -ge 6) {
-                Add-Suggestie -Categorie 'Hardware' -Titel "Wifi: $($wifiNaam[$beste]) (in orde)" -Impact 'Geen' -Kosten '' -Verdict 'Niet nodig' -Volgorde 61 `
+                Add-Suggestie -Categorie 'Hardware' -Titel "    ↳ Wifi: $($wifiNaam[$beste]) (in orde)" -Impact 'Geen' -Kosten '' -Verdict 'Niet nodig' -Volgorde 71 `
                     -Toelichting "De wifi-kaart ondersteunt $($wifiNaam[$beste]). $nuTekst Een nieuwere kaart levert alleen iets op met een router die wifi 7 heeft, en dan vooral dicht bij die router."
             } else {
                 $wImpact = $(if ($soortWifi[$beste] -le 4) { 'Middel' } else { 'Klein' })
-                Add-Suggestie -Categorie 'Hardware' -Titel "Wifi: alleen $($wifiNaam[$beste])" -Impact $wImpact -Kosten 'ca. € 40-60' -Verdict 'Alleen als je router wifi 6 heeft' -Volgorde 61 `
+                Add-Suggestie -Categorie 'Hardware' -Titel "    ↳ Wifi: alleen $($wifiNaam[$beste])" -Impact $wImpact -Kosten 'ca. € 40-60' -Verdict 'Alleen als je router wifi 6 heeft' -Volgorde 71 `
                     -Toelichting ("De wifi-kaart kan maximaal {0}. {1}`r`n`r`nEen wifi 6-adapter maakt internet en kopiëren naar de NAS sneller, maar alleen als je router ook wifi 6 heeft. Snel en eenvoudig: een USB-adapter in een USB 3-poort (ongeveer € 40 tot € 60). In een desktop kan ook een insteekkaart{2}.`r`n`r`nWil je het snelst: gebruik een netwerkkabel." -f $wifiNaam[$beste], $nuTekst, $(if ($isLaptop) { '; in een laptop zit de wifi-kaart soms vastgesoldeerd' } else { '' }))
                 if ($wImpact -eq 'Middel') { $advies += @{ Naam = 'Snellere wifi'; Impact = $wImpact; Verdict = 'Alleen als je router wifi 6 heeft' } }
             }
@@ -2873,15 +3159,15 @@ function Invoke-Analyse {
             $snelst = ($ethUp | Sort-Object Bps -Descending)[0]
             $mbit = [double]$snelst.Bps / 1e6
             if ($mbit -lt 1000) {
-                Add-Suggestie -Categorie 'Hardware' -Titel "Netwerkkabel loopt maar op $([Math]::Round($mbit)) Mbit/s" -Impact 'Middel' -Kosten 'netwerkkabel' -Verdict 'Eerst de kabel vervangen' -Volgorde 62 `
+                Add-Suggestie -Categorie 'Hardware' -Titel "    ↳ Netwerkkabel loopt maar op $([Math]::Round($mbit)) Mbit/s" -Impact 'Middel' -Kosten 'netwerkkabel' -Verdict 'Eerst de kabel vervangen' -Volgorde 72 `
                     -Toelichting "De netwerkpoort ($($snelst.Naam)) is verbonden op $([Math]::Round($mbit)) Mbit/s. Bijna elke poort kan 1 Gbit/s. Vaak ligt het aan een oude of beschadigde kabel, of aan een oude switch of router. Probeer eerst een andere kabel (Cat 5e of Cat 6) en een andere poort op de router."
                 $advies += @{ Naam = 'Netwerkkabel vervangen'; Impact = 'Middel'; Verdict = 'Goed' }
             } else {
-                Add-Suggestie -Categorie 'Hardware' -Titel ("Netwerkpoort: {0} (in orde)" -f $snelst.Tekst) -Impact 'Geen' -Kosten 'ca. € 30-65' -Verdict 'Alleen bij een netwerk sneller dan 1 Gbit/s' -Volgorde 62 `
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Netwerkpoort: {0} (in orde)" -f $snelst.Tekst) -Impact 'Geen' -Kosten 'ca. € 30-65' -Verdict 'Alleen bij een netwerk sneller dan 1 Gbit/s' -Volgorde 72 `
                     -Toelichting ("Verbonden op {0} via {1}.`r`n`r`nEen 2,5 Gbit/s-adapter (via USB ongeveer € 30 tot € 65) helpt alleen als je router of switch én je NAS ook 2,5 Gbit/s of meer kunnen. Internet via je provider gaat er meestal niet sneller van." -f $snelst.Tekst, $snelst.Naam)
             }
         } elseif ($eth.Count) {
-            Add-Suggestie -Categorie 'Hardware' -Titel 'Netwerkpoort: niet in gebruik' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 62 `
+            Add-Suggestie -Categorie 'Hardware' -Titel '    ↳ Netwerkpoort: niet in gebruik' -Impact 'Geen' -Kosten '' -Verdict '' -Volgorde 72 `
                 -Toelichting "Deze pc heeft een netwerkpoort ($($eth[0].Naam)), maar er zit geen kabel in. Een netwerkkabel is bijna altijd sneller en stabieler dan wifi, vooral voor grote bestanden en videobellen."
         }
     } catch { }
@@ -2908,7 +3194,7 @@ function Invoke-Analyse {
         } else {
             "BitFit vindt alleen USB 2-aansluitingen. Een externe schijf of back-up gaat daardoor traag (ongeveer 40 MB/s). In een desktop kan een USB 3-insteekkaart dat oplossen; die prijs heeft BitFit niet nagekeken."
         })
-        Add-Suggestie -Categorie 'Hardware' -Titel "USB-poorten: $uTekst" -Impact $uImpact -Kosten $(if ($uImpact -ne 'Geen' -and -not $isLaptop) { 'insteekkaart' } else { '' }) -Verdict $(if ($uImpact -eq 'Geen') { 'Niet nodig' } elseif ($isLaptop) { 'Niet mogelijk' } else { 'Redelijk' }) -Volgorde 63 `
+        Add-Suggestie -Categorie 'Hardware' -Titel "    ↳ USB-poorten: $uTekst" -Impact $uImpact -Kosten $(if ($uImpact -ne 'Geen' -and -not $isLaptop) { 'insteekkaart' } else { '' }) -Verdict $(if ($uImpact -eq 'Geen') { 'Niet nodig' } elseif ($isLaptop) { 'Niet mogelijk' } else { 'Redelijk' }) -Volgorde 73 `
             -Toelichting ("{0}`r`n`r`nGevonden: {1}" -f $uUitleg, (($usbNamen | Where-Object { $_ -match 'Host|Controller|USB4|Thunderbolt|Router' } | Select-Object -Unique) -join '; '))
     } catch { }
 
@@ -2922,11 +3208,46 @@ function Invoke-Analyse {
                 if ($lmpNaar.ContainsKey([int]$r.Lmp)) { $btVersie = $lmpNaar[[int]$r.Lmp]; break }
             }
             $oudBt = ($btVersie -and [double]$btVersie -lt 5.0)
-            Add-Suggestie -Categorie 'Hardware' -Titel ("Bluetooth: {0}" -f $(if ($btVersie) { "versie $btVersie" } else { 'aanwezig (versie niet uit te lezen)' })) `
-                -Impact 'Geen' -Kosten $(if ($oudBt) { 'ca. € 15-30' } else { '' }) -Verdict $(if ($oudBt) { 'Alleen bij haperende koptelefoon of muis' } else { 'Niet nodig' }) -Volgorde 64 `
+            Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Bluetooth: {0}" -f $(if ($btVersie) { "versie $btVersie" } else { 'aanwezig (versie niet uit te lezen)' })) `
+                -Impact 'Geen' -Kosten $(if ($oudBt) { 'ca. € 15-30' } else { '' }) -Verdict $(if ($oudBt) { 'Alleen bij haperende koptelefoon of muis' } else { 'Niet nodig' }) -Volgorde 74 `
                 -Toelichting ("Bluetooth-adapter: {0}.`r`n`r`nBluetooth maakt de pc zelf niet sneller. Een nieuwere versie (5.x) geeft wel een stabielere verbinding en vaak beter bereik voor koptelefoons, muizen en toetsenborden. Een USB-dongle met Bluetooth 5.3 kost ongeveer € 15 tot € 30." -f (($btRadio | ForEach-Object Naam | Select-Object -Unique) -join '; '))
         }
     } catch { }
+
+    # --- Thunderbolt / USB4
+    try {
+        $tb = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { [string]$_.Name -match 'Thunderbolt|USB4' } | ForEach-Object { ([string]$_.Name).Trim() } | Select-Object -Unique)
+        if ($tb.Count) {
+            Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Thunderbolt / USB4: aanwezig") -Impact 'Geen' -Kosten '' -Verdict 'Snelste aansluiting' -Volgorde 75 `
+                -Toelichting ("Deze pc heeft een Thunderbolt- of USB4-aansluiting ({0}). Die haalt tot 40 Gbit/s: de snelste poort voor een externe SSD, een dock of een tweede scherm. Een externe NVMe-SSD in een Thunderbolt- of USB4-behuizing is bijna zo snel als een interne. Herken de poort aan het bliksem-symbool of 'USB4' naast de USB-C-poort." -f ($tb -join ', '))
+        }
+    } catch { }
+
+    # --- Beeldscherm: verversingsfrequentie (een scherm op 60 Hz terwijl het meer kan voelt traag)
+    try {
+        $schermen = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { [int]$_.CurrentRefreshRate -gt 1 -and [string]$_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Mirror|Meta' })
+        foreach ($v in $schermen) {
+            $nu = [int]$v.CurrentRefreshRate; $max = [int]$v.MaxRefreshRate
+            $res = $(if ($v.CurrentHorizontalResolution) { "$($v.CurrentHorizontalResolution)x$($v.CurrentVerticalResolution)" } else { '' })
+            if ($max -gt $nu + 5 -and $max -le 500) {
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Beeldscherm: {0} Hz, kan {1} Hz" -f $nu, $max) -Impact 'Middel' -Kosten 'gratis' -Verdict 'Hoger zetten' -Volgorde 76 -TitelRood `
+                    -Toelichting ("Het scherm ({0}) staat op {1} Hz, maar volgens de videokaart kan het {2} Hz. Met een hogere verversingsfrequentie voelen muis, scrollen en vensters merkbaar vloeiender en sneller aan, zonder iets te kopen.`r`n`r`nZo zet je het hoger: Instellingen > Systeem > Beeldscherm > Geavanceerde weergave > Vernieuwingsfrequentie kiezen. Bij een losse pc: gebruik een DisplayPort- of goede HDMI-kabel; een oude HDMI-kabel kan het beperken." -f $res, $nu, $max) `
+                    -Openen $openInstelling -Data @{ Uri = 'ms-settings:display-advanced' } -OpenenTekst 'Beeldscherm openen'
+                $advies += @{ Naam = "Beeldscherm op $max Hz zetten (gratis)"; Impact = 'Middel'; Verdict = 'Gratis'; Gratis = $true }
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Beeldscherm: {0}{1} Hz (in orde)" -f $(if ($res) { "$res, " } else { '' }), $nu) -Impact 'Geen' -Kosten '' -Verdict 'In orde' -Volgorde 76 `
+                    -Toelichting ("Het scherm staat op {0} Hz{1}. Dat is het hoogste wat de videokaart voor dit scherm meldt. Een scherm met 120 Hz of meer voelt vloeiender aan, maar dat is een nieuw scherm, geen instelling." -f $nu, $(if ($res) { " bij $res" } else { '' }))
+            }
+            break
+        }
+    } catch { }
+
+    # --- Hoofdregel boven de poorten en onderdelen
+    $poortKids = @($script:modHardware.Taken | Where-Object { $_.Data -and [int]$_.Data.Volgorde -ge 71 -and [int]$_.Data.Volgorde -le 79 })
+    $poortLet = @($poortKids | Where-Object { [string]$_.Data.Impact -ne 'Geen' }).Count
+    Add-Suggestie -Categorie 'Hardware' -Titel 'Componenten en poorten' -Impact 'Geen' -Kosten '' -Volgorde 70 `
+        -Verdict $(if ($poortLet) { "$poortLet om naar te kijken" } else { 'In orde' }) `
+        -Toelichting ("Netwerk, wifi, USB, Bluetooth, Thunderbolt en het beeldscherm. Klik op deze regel om de onderdelen te tonen of te verbergen.`r`n`r`n{0}" -f $(if ($poortLet) { "Bij $poortLet onderdeel/onderdelen valt iets te winnen; die staan in de lijst eronder." } else { 'Hier valt niets te winnen: alles werkt zoals het hoort.' }))
 
     # --- Videokaart
     try {
@@ -3225,9 +3546,11 @@ function Start-VersnelAnalyse {
         $script:scanModule = $null
         if (-not $wasBezig) { Set-Bezig $false }
     }
+    $M.Extra['Voorlopig'] = $null; $H.Extra['Voorlopig'] = $null
     Update-ModuleLijst $M
     Update-ModuleLijst $H
     foreach ($x in @($M, $H)) { if ($x.InfoLabel) { $x.InfoLabel.Text = $x.Info; $x.InfoLabel.ForeColor = $script:kGrijs } }
+    if ($M.Gescand) { Save-Momentopname $M; Save-Momentopname $H }
     Write-Opstart 'analyse Windows versnellen'
 }
 
@@ -3411,6 +3734,19 @@ $script:blokHerstartNodig = {
     try { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { $false }
 }
 
+# Alvast de programma's tonen (alleen om te lezen), terwijl Windows Update nog zoekt
+function Show-WingetVoorlopig([object[]]$Programmas) {
+    $M = $script:modBijwerken
+    $M.Extra['Voorlopig'] = $null
+    $M.Taken.Clear()
+    foreach ($p in $Programmas) {
+        New-Taak -Module $M -Groep 'programmas' -Titel $p.Naam -Kolommen @($p.Nu, $p.Nieuw, $(if ($p.Bron) { $p.Bron } else { 'winget' })) `
+            -Toelichting "Gevonden met winget. Windows Update zoekt nog; zodra dat klaar is, kun je dit aanvinken.`r`n`r`nId: $($p.Id)`r`nNu: $($p.Nu)`r`nNieuw: $($p.Nieuw)" -Grijs $false
+    }
+    New-Taak -Module $M -Groep 'windows' -Titel 'Windows Update: zoeken...' -Toelichting 'Windows Update en Microsoft Update worden nog doorzocht. Dat duurt meestal 10 tot 60 seconden.'
+    Update-ModuleLijst $M
+}
+
 function Start-ZoekenUpdates {
     $M = $script:modBijwerken
     if ($M.Scannen) { return }
@@ -3419,8 +3755,9 @@ function Start-ZoekenUpdates {
     $M.Scannen = $true
     $M.Extra.Start = Get-Date
     $M.Extra.Groot = $null
-    $M.Taken.Clear()
-    Update-ModuleLijst $M
+    $M.Extra['WG'] = $null
+    # Staat de bewaarde uitslag er nog (bij het starten), dan die laten staan tot er iets nieuws is
+    if (-not $M.Extra['Voorlopig']) { $M.Taken.Clear(); Update-ModuleLijst $M }
     Write-Log 'Software bijwerken: zoeken naar updates gestart.'
     $M.Extra.ZoekWG = Start-InWerkruimte $script:rsWG $script:blokZoekWinget @((Get-WingetPad))
     $M.Extra.ZoekWU = Start-InWerkruimte $script:rsWU $script:blokZoekWU
@@ -3434,6 +3771,11 @@ function Test-ZoekenUpdates {
     $wgKlaar = $M.Extra.ZoekWG.Handle.IsCompleted
     $wuKlaar = $M.Extra.ZoekWU.Handle.IsCompleted
     if (-not ($wgKlaar -and $wuKlaar)) {
+        # winget is klaar en Windows Update nog niet: de programma's alvast laten zien
+        if ($wgKlaar -and -not $M.Extra['WG']) {
+            $M.Extra['WG'] = Receive-Werkruimte $M.Extra.ZoekWG
+            Show-WingetVoorlopig @($M.Extra['WG'].Uit | Where-Object { $_ -and $_.Id })
+        }
         if ($M.InfoLabel) {
             $nog = @()
             if (-not $wgKlaar) { $nog += 'programma''s (winget)' }
@@ -3444,7 +3786,9 @@ function Test-ZoekenUpdates {
         return
     }
     $M.Scannen = $false     # meteen, zodat dit maar een keer gebeurt
-    $wg = Receive-Werkruimte $M.Extra.ZoekWG
+    $wg = $(if ($M.Extra['WG']) { $M.Extra['WG'] } else { Receive-Werkruimte $M.Extra.ZoekWG })
+    $M.Extra['WG'] = $null
+    $M.Extra['Voorlopig'] = $null
     $wu = Receive-Werkruimte $M.Extra.ZoekWU
     $M.Taken.Clear()
 
@@ -3474,7 +3818,7 @@ function Test-ZoekenUpdates {
     $storeLaatst = Get-LaatstGedaan 'StoreGevraagd'
     New-Taak -Module $M -Groep 'store' -Titel 'Store-apps bijwerken' -Kolommen @(('laatst ' + (Format-Laatst $storeLaatst)), '', 'Store') `
         -Toelichting ("BitFit vraagt de Microsoft Store welke apps een update hebben (zoals onder Bibliotheek > Updates in de Store), laat die bijwerken en wacht tot ze klaar zijn. Daarna staat in de resultaatkolom welke apps zijn bijgewerkt.`r`n`r`nWelke apps het zijn, ziet BitFit pas als dit wordt uitgevoerd; daarom staat deze regel altijd aan.`r`n`r`nLaatst gedaan: {0}." -f (Format-Laatst $storeLaatst)) `
-        -Actie $script:actStore -Gekozen $true
+        -Actie $script:actStore -Gekozen (-not $script:storeDezeSessie)   # na uitvoeren pas na een herstart van BitFit weer aangevinkt
 
     # Microsoft 365 / Office (Klik-en-klaar-versie werkt zichzelf bij)
     $c2r = Join-Path $env:CommonProgramFiles 'microsoft shared\ClickToRun\OfficeC2RClient.exe'
@@ -3587,6 +3931,7 @@ function Test-ZoekenUpdates {
     Write-Opstart 'zoeken naar updates'
     Update-ModuleLijst $M
     if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+    Save-Momentopname $M
 }
 
 # --- acties
@@ -3981,6 +4326,7 @@ $script:actStore = {
         $res = 'Gevraagd aan de Store; die werkt de apps op de achtergrond bij.'
     }
     Set-Gedaan 'StoreGevraagd'
+    $script:storeDezeSessie = $true
     (@($res) -join ' ').Trim()
 }
 
@@ -4032,6 +4378,71 @@ $script:modBijwerken.Na = {
         Write-Log "Grote update beschikbaar: $($script:modBijwerken.Extra.Groot). Windows Update wordt geopend."
         Start-Process explorer.exe 'ms-settings:windowsupdate'
     }
+}
+
+# --- Snel starten: zonder UAC-vraag. Een geplande taak met hoogste rechten start BitFit; de snelkoppelingen
+# starten die taak (schtasks /run). Uit te zetten via Meer > Starten zonder UAC-vraag.
+$script:snelStartTaak = 'BitFit - starten'
+function Get-BitFitSnelkoppelingen {
+    $lijst = @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'BitFit.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'BitFit.lnk'),
+        (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\BitFit.lnk'))
+    @($lijst | Where-Object { Test-Path -LiteralPath $_ })
+}
+function Set-SnelkoppelingBeheerder([string]$Pad, [bool]$Aan) {
+    # Byte 0x15, bit 0x20 = 'Als administrator uitvoeren'
+    $b = [IO.File]::ReadAllBytes($Pad)
+    if ($Aan) { $b[0x15] = $b[0x15] -bor 0x20 } else { $b[0x15] = $b[0x15] -band 0xDF }
+    [IO.File]::WriteAllBytes($Pad, $b)
+}
+function Update-SnelStart {
+    if (-not $script:isAdmin -or $script:stil) { return }
+    $aan = ($script:instellingen['SnelStart'] -ne $false)
+    $bitfit = Join-Path $script:map 'BitFit.ps1'
+    $schtasks = Join-Path $env:windir 'System32\schtasks.exe'
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        if ($aan) {
+            $argumenten = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$bitfit`""
+            $taak = Get-ScheduledTask -TaskName $script:snelStartTaak -ErrorAction SilentlyContinue
+            $goed = $taak -and @($taak.Actions)[0].Execute -eq $script:psExe -and @($taak.Actions)[0].Arguments -eq $argumenten
+            if (-not $goed) {
+                if ($taak) { Unregister-ScheduledTask -TaskName $script:snelStartTaak -Confirm:$false -ErrorAction SilentlyContinue }
+                $actie  = New-ScheduledTaskAction -Execute $script:psExe -Argument $argumenten -WorkingDirectory $script:map
+                $wie    = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+                $regels = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan) -MultipleInstances Parallel
+                Register-ScheduledTask -TaskName $script:snelStartTaak -Action $actie -Principal $wie -Settings $regels -Description 'Start BitFit met beheerdersrechten, zonder UAC-vraag (VitAll IT)' -ErrorAction Stop | Out-Null
+                Write-Log "Snel starten: geplande taak '$($script:snelStartTaak)' aangemaakt."
+            }
+            foreach ($p in Get-BitFitSnelkoppelingen) {
+                $sc = $shell.CreateShortcut($p)
+                if ($sc.TargetPath -ieq $schtasks) { continue }
+                $sc.TargetPath = $schtasks
+                $sc.Arguments = "/run /tn `"$($script:snelStartTaak)`""
+                $sc.WindowStyle = 7
+                $sc.WorkingDirectory = $script:map
+                $sc.IconLocation = (Join-Path $script:map 'BitFit.ico') + ',0'
+                $sc.Save()
+                Set-SnelkoppelingBeheerder $p $false
+                Write-Log "Snel starten: snelkoppeling aangepast: $p"
+            }
+        } else {
+            foreach ($p in Get-BitFitSnelkoppelingen) {
+                $sc = $shell.CreateShortcut($p)
+                if ($sc.TargetPath -ieq $script:psExe) { continue }
+                $sc.TargetPath = $script:psExe
+                $sc.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$bitfit`""
+                $sc.WindowStyle = 1
+                $sc.WorkingDirectory = $script:map
+                $sc.IconLocation = (Join-Path $script:map 'BitFit.ico') + ',0'
+                $sc.Save()
+                Set-SnelkoppelingBeheerder $p $true
+            }
+            if (Get-ScheduledTask -TaskName $script:snelStartTaak -ErrorAction SilentlyContinue) {
+                Unregister-ScheduledTask -TaskName $script:snelStartTaak -Confirm:$false -ErrorAction SilentlyContinue
+                Write-Log 'Snel starten uitgezet: snelkoppelingen vragen weer om toestemming (UAC).'
+            }
+        }
+    } catch { Write-Log "Snel starten: $($_.Exception.Message)" }
 }
 
 # --- geplande taak: elke zondag om 12:00 BitFit in stille modus
@@ -4203,6 +4614,48 @@ function New-Herstelpunt {
 }
 
 # Klik op een startknop. Is BitFit nog aan het bekijken, dan start het zodra dat klaar is.
+# --- Tijdschatting: per onderdeel de gemiddelde duur van een actie onthouden (instellingen.json)
+function Get-ActieDuurGem([string]$Sleutel) {
+    if (-not $script:instellingen) { return $null }
+    $t = $script:instellingen['ActieDuur']
+    if (-not $t) { return $null }
+    $w = $(if ($t -is [hashtable]) { $t[$Sleutel] } elseif ($t.PSObject.Properties[$Sleutel]) { $t.$Sleutel } else { $null })
+    if ($null -eq $w) { return $null }
+    return [double]$w
+}
+function Set-ActieDuurGem([string]$Sleutel, [double]$Seconden) {
+    if (-not $script:instellingen) { return }
+    $t = $script:instellingen['ActieDuur']
+    $h = @{}
+    if ($t -is [hashtable]) { $h = $t } elseif ($t) { foreach ($p in $t.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+    $oud = $h[$Sleutel]
+    $h[$Sleutel] = $(if ($null -eq $oud) { $Seconden } else { [Math]::Round(0.7 * [double]$oud + 0.3 * $Seconden, 1) })
+    $script:instellingen['ActieDuur'] = $h
+}
+# Nog te gaan: voor elke actie die nog moet de gemiddelde duur van zijn onderdeel (of 45 s), min wat de
+# huidige actie al bezig is. Geeft $null als er niets te schatten valt.
+function Get-RestSchatting {
+    if (-not $script:runTaken) { return $null }
+    $rest = 0.0
+    foreach ($t in $script:runTaken) {
+        if ($t.Status -notin 'Wacht', 'Bezig...') { continue }
+        $g = Get-ActieDuurGem $t.Module.Sleutel
+        if ($null -eq $g) { $g = $(if ($script:runKlaar -gt 0 -and $script:runDuurSom -gt 0) { $script:runDuurSom / $script:runKlaar } else { 45 }) }
+        $rest += $g
+    }
+    if ($script:huidigeTaak -and $script:actieStart) {
+        $al = ((Get-Date) - $script:actieStart).TotalSeconds
+        $g = Get-ActieDuurGem $script:huidigeTaak.Module.Sleutel; if ($null -eq $g) { $g = 45 }
+        $rest -= [Math]::Min($al, $g * 0.9)
+    }
+    return [Math]::Max(0, $rest)
+}
+function Format-Rest($Sec) {
+    if ($null -eq $Sec) { return '' }
+    if ($Sec -lt 60) { return 'nog minder dan een minuut' }
+    return ('nog ca. {0} min' -f [Math]::Ceiling($Sec / 60))
+}
+
 function Request-Uitvoeren([object[]]$Modules) {
     if ($script:uitvoeren -or $script:wachtendeStart) { return }
     if ($script:bezig) {
@@ -4215,14 +4668,14 @@ function Request-Uitvoeren([object[]]$Modules) {
     Start-Uitvoeren $Modules
 }
 
-function Start-Uitvoeren([object[]]$Modules) {
+function Start-Uitvoeren([object[]]$Modules, [switch]$ZonderVraag) {
     if ($script:bezig) { return }
     $Modules = @($Modules | Where-Object { $_.Sleutel -ne 'hardware' })   # alleen advies, niets uit te voeren
     # Leest een onderdeel nog in op de achtergrond? Dan eerst wachten (of zonder dat onderdeel verder)
     $lezend = @($Modules | Where-Object { $_.Scannen })
     if ($lezend.Count) {
         $namen = ($lezend | ForEach-Object { $_.Naam }) -join ' en '
-        if ($script:stil -or (Show-Vraag "$namen is nog aan het inlezen.`r`n`r`nWachten tot dat klaar is en meenemen wat je daar aanvinkt of wat standaard aan staat?`r`n(Nee = zonder $namen verder)")) {
+        if ($script:stil -or $ZonderVraag -or (Show-Vraag "$namen is nog aan het inlezen.`r`n`r`nWachten tot dat klaar is en meenemen wat je daar aanvinkt of wat standaard aan staat?`r`n(Nee = zonder $namen verder)")) {
             $script:uitvoeren = $true
             Set-Bezig $true
             $script:runStart = Get-Date; $script:actieStart = Get-Date; $script:runTotaal = 0; $script:runKlaar = 0
@@ -4248,7 +4701,7 @@ function Start-Uitvoeren([object[]]$Modules) {
     # Alleen bijwerken is veilig en terug te zetten: dan geen bevestiging. Verwijderen en
     # versnellen veranderen de pc wel; daarvoor eerst het overzicht laten zien.
     $alleenBijwerken = (@($taken | Where-Object { $_.Module -ne $script:modBijwerken }).Count -eq 0)
-    if (-not $script:stil -and -not $alleenBijwerken) {
+    if (-not $script:stil -and -not $alleenBijwerken -and -not $ZonderVraag) {
         $regels = @()
         foreach ($mod in $Modules) {
             $eigen = @($taken | Where-Object { $_.Module -eq $mod })
@@ -4276,6 +4729,7 @@ function Start-Uitvoeren([object[]]$Modules) {
     $script:runStart = Get-Date
     $script:runTotaal = $taken.Count
     $script:runKlaar = 0; $script:runOk = 0; $script:runFout = 0
+    $script:runTaken = $taken; $script:runDuurSom = 0.0
     $script:HerstelInfo.Clear()
     $script:herstartNodig = $false
     $script:herstartReden.Clear()
@@ -4335,6 +4789,8 @@ function Start-Uitvoeren([object[]]$Modules) {
             }
             $t.Resultaat = $res
             $t.Duur = (Get-Date) - $script:actieStart
+            $script:runDuurSom += $t.Duur.TotalSeconds
+            Set-ActieDuurGem $t.Module.Sleutel $t.Duur.TotalSeconds
             Write-Log ('{0}: {1} ({2})' -f $t.Status, $res, (Format-Duur $t.Duur))
             Set-Gekozen $t $false
             $script:runKlaar++
@@ -4367,6 +4823,7 @@ function Start-Uitvoeren([object[]]$Modules) {
             if (-not $nieuw.Count) { Write-Log 'Geen nieuwe updates meer gevonden.'; break }
             Write-Log "Na het bijwerken nog $($nieuw.Count) update(s) gevonden; die worden nu ook bijgewerkt."
             $taken += $nieuw
+            $script:runTaken = $taken
             $script:runTotaal = $taken.Count
             foreach ($t in $nieuw) { $t.Status = 'Wacht'; Update-TaakItem $t }
             foreach ($t in $nieuw) {
@@ -4402,6 +4859,15 @@ function Start-Uitvoeren([object[]]$Modules) {
         Set-Bezig $false
     }
     if (-not $samen -or $samen -like 'Afgebroken*' -or $samen -like 'Gestopt voor de start*') { return }
+    Save-Instellingen   # bewaart ook de gemiddelde duur per onderdeel (voor de tijdschatting)
+
+    # Klaar-melding: na meer dan een minuut een belletje, en een Windows-melding als je iets anders aan het doen bent
+    if (-not $script:stil -and $duur -and $duur.TotalSeconds -ge 60) {
+        try { Invoke-UpdateBel } catch { }
+        $actief = $false
+        try { $actief = ([System.Windows.Forms.Form]::ActiveForm -eq $script:form -and $script:form.WindowState -ne 'Minimized') } catch { }
+        if (-not $actief) { try { Show-Toast 'BitFit is klaar' $samen } catch { } }
+    }
 
     $redenen = (@($script:herstartReden) | Select-Object -Unique) -join ', '
     if ($script:stil) {
@@ -4547,7 +5013,7 @@ function Invoke-UpdateBel {
 }
 
 function Test-UpdateMogelijk {
-    return ($script:updateSleutel -and $script:updateSleutel -notlike '__*' -and $PSCommandPath -and -not $script:geenUpdate)
+    return ($script:updateSleutel -and $script:updateSleutel -notlike '__*' -and $script:bitfitPad -and -not $script:geenUpdate)
 }
 
 # De gedownloade versie op zijn plaats zetten; de huidige blijft als BitFit-vorige.ps1
@@ -4678,7 +5144,7 @@ function Set-TaakbalkId([string]$Id) {
         if ($hr -ne 0) { Write-Log ("Taakbalk-id instellen gaf code {0:X8}" -f $hr) }
     } catch { Write-Log "Taakbalk-id instellen lukte niet: $($_.Exception.Message)" }
 }
-Set-TaakbalkId 'VitAllIT.BitFit'
+if (-not $script:taakbalkGezet) { Set-TaakbalkId 'VitAllIT.BitFit' }
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
@@ -5260,6 +5726,15 @@ $script:meerMenu.Font = $script:fNormaal
 [void]$script:meerMenu.Items.Add('Logboek openen', $null, { Start-Process notepad.exe -ArgumentList ('"{0}"' -f $script:logBestand) })
 [void]$script:meerMenu.Items.Add('Map met logboeken en rapporten', $null, { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $script:werkMap) })
 [void]$script:meerMenu.Items.Add('Herstelpunten', $null, { Invoke-Veilig { Show-Herstelpunten } })
+$script:snelStartItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Starten zonder UAC-vraag'
+$script:snelStartItem.add_Click({ Invoke-Veilig {
+    $nieuw = -not ($script:instellingen['SnelStart'] -ne $false)
+    $script:instellingen['SnelStart'] = $nieuw; Save-Instellingen
+    Update-SnelStart
+    Show-Melding $(if ($nieuw) { 'BitFit start voortaan zonder UAC-vraag (via de geplande taak "BitFit - starten").' } else { 'BitFit vraagt bij het starten weer om toestemming (UAC).' })
+} })
+[void]$script:meerMenu.Items.Add($script:snelStartItem)
+$script:meerMenu.add_Opening({ $script:snelStartItem.Checked = ($script:instellingen['SnelStart'] -ne $false) })
 [void]$script:meerMenu.Items.Add('Zoeken naar nieuwe versie', $null, {
     Invoke-Veilig {
         if (-not (Test-UpdateMogelijk)) { Show-Melding 'Deze versie van BitFit is niet via GitHub geïnstalleerd en werkt zichzelf daarom niet bij.'; return }
@@ -5419,7 +5894,8 @@ function Show-Module($Module) {
     # Windows versnellen en Hardware versnellen pas bekijken als je ze opent: dat houdt het opstarten snel
     if ($Module.Sleutel -in 'versnellen', 'hardware' -and -not $Module.Gescand -and -not $Module.Scannen) {
         $script:versnelAuto = $true
-        if ($Module.InfoLabel) { $Module.InfoLabel.Text = 'Bezig met bekijken...' }
+        if ($Module.InfoLabel) { $Module.InfoLabel.Text = $(if ($Module.Extra['Voorlopig']) { 'Uitslag van {0:dd-MM HH:mm}; BitFit kijkt opnieuw...' -f $Module.Extra['Voorlopig'] } else { 'Bezig met bekijken...' }) }
+        $script:voorafNa = $null
         Start-VersnelVoorwerk
     }
     foreach ($mod in $script:modules) { $mod.Paneel.Visible = ($mod -eq $Module) }
@@ -5631,6 +6107,13 @@ function New-ModulePaneel($M, [object[]]$Balk, [object[]]$Onder, [scriptblock]$V
     })
     # Klikken op een adviesregel laat Windows het (verborgen) vinkje weer tekenen; meteen weer weghalen
     $lv.add_MouseUp({ param($afz, $e) Hide-AdviesVinkjes $afz.Tag })
+    # Klik op een hoofdregel met subregels: open- of dichtklappen (pijltje ▸ / ▾)
+    $lv.add_MouseClick({
+        param($afz, $e)
+        if (-not $afz.Tag.Extra['Inklappen']) { return }
+        $hit = $afz.HitTest($e.Location)
+        if ($hit.Item -and $hit.Item.Tag) { Invoke-Veilig { Switch-Inklap $afz.Tag $hit.Item.Tag } }
+    })
     $lv.add_KeyUp({ param($afz, $e) Hide-AdviesVinkjes $afz.Tag })
     # Dubbelklikken op een adviesregel met een knop = op die knop drukken
     $lv.add_MouseDoubleClick({
@@ -5756,18 +6239,44 @@ $zoekVak.Margin = New-Object System.Windows.Forms.Padding(0, 3, 14, 0)
 $zoekVak.add_TextChanged({ param($afz, $e) $script:zoekTekst = $afz.Text.Trim(); Update-ModuleLijst $script:modVerwijderen })
 $vinkStore = New-Vinkje 'Store-apps tonen' $true { param($afz, $e) $script:toonStore = $afz.Checked; Update-ModuleLijst $script:modVerwijderen }
 $vinkStore.Margin = New-Object System.Windows.Forms.Padding(0, 6, 14, 0)
+$script:vinkVerborgen = New-Vinkje 'Verborgen tonen' $false { param($afz, $e) $script:toonVerborgen = $afz.Checked; Update-ModuleLijst $script:modVerwijderen }
+$script:vinkVerborgen.Margin = New-Object System.Windows.Forms.Padding(0, 6, 14, 0)
+# Het vinkje toont hoeveel er verborgen is
+$script:modVerwijderen.Extra['NaLijst'] = {
+    $n = @($script:modVerwijderen.Taken | Where-Object { Test-Verborgen $_ }).Count
+    $script:vinkVerborgen.Text = $(if ($n) { "Verborgen tonen ($n)" } else { 'Verborgen tonen' })
+}
 $script:lijstMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $script:lijstMenu.Font = $script:fNormaal
 [void]$script:lijstMenu.Items.Add('Softwarelijst bewaren (voor een nieuwe Windows)...', $null, { Invoke-Veilig { Save-Softwarelijst } })
 [void]$script:lijstMenu.Items.Add('Software terugzetten uit een lijst...', $null, { Invoke-Veilig { Restore-Softwarelijst } })
 $script:lijstKnop = New-Knop ('Softwarelijst ' + [char]0x25BE) { $script:lijstMenu.Show($script:lijstKnop, (New-Object System.Drawing.Point(0, $script:lijstKnop.Height))) }
 New-ModulePaneel $script:modVerwijderen @(
-    $lblZoek, $zoekVak, $vinkStore,
+    $lblZoek, $zoekVak, $vinkStore, $script:vinkVerborgen,
     (New-Knop 'Niets aanvinken' { foreach ($t in $script:modVerwijderen.Taken) { Set-Gekozen $t $false }; Update-Tellers }),
     $script:lijstKnop
 ) @(
     (New-Vinkje 'Stil verwijderen waar mogelijk (zonder vragen van het verwijderprogramma)' $false { param($afz, $e) $script:stilVerwijderen = $afz.Checked })
 ) { Start-SoftwareScan } 'Lijst opnieuw inlezen'
+# Rechtermuisknop in de lijst: verbergen of weer tonen
+$script:verbergMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$script:verbergMenu.Font = $script:fNormaal
+$script:verbergItem = $script:verbergMenu.Items.Add('Verbergen')
+$script:verbergItem.add_Click({ Invoke-Veilig {
+    $sel = @($script:modVerwijderen.Lv.SelectedItems | ForEach-Object { $_.Tag })
+    if ($sel.Count) { Set-Verborgen $sel (-not ($sel | Where-Object { Test-Verborgen $_ })) }
+} })
+$script:verbergMenu.add_Opening({
+    param($afz, $e)
+    $sel = @($script:modVerwijderen.Lv.SelectedItems | ForEach-Object { $_.Tag })
+    if (-not $sel.Count) { $e.Cancel = $true; return }
+    $al = @($sel | Where-Object { Test-Verborgen $_ }).Count
+    $auto = @($sel | Where-Object { [string]$_.Data.LetOp -match '^(runtime|onderdeel van Windows)' }).Count
+    $script:verbergItem.Text = $(if ($al) { 'Niet meer verbergen' } else { 'Verbergen' })
+    # Runtimes en Windows-onderdelen blijven altijd verborgen; die kun je niet 'terughalen'
+    $script:verbergItem.Enabled = -not ($al -and $auto -eq $sel.Count)
+})
+$script:modVerwijderen.Lv.ContextMenuStrip = $script:verbergMenu
 $script:modVerwijderen.Lv.add_ColumnClick({
     param($afz, $e)
     $velden = @('Naam', 'Uitgever', 'Versie', 'GrootteMB', 'Datum', 'LetOp')
@@ -5870,6 +6379,26 @@ $script:knopStart = New-Knop 'Alles starten (0)' { Invoke-Veilig { Request-Uitvo
 $script:knopStart.AutoSize = $false
 $script:knopStart.Font = $script:fGroot
 $script:knopStart.Enabled = $false
+# Snel onderhoud: bijwerken (wat standaard aan staat) + de veilige keuzes van Windows versnellen,
+# met een herstelpunt, zonder vragen
+$script:knopSnel = New-Knop 'Snel onderhoud' { Invoke-Veilig { Start-SnelOnderhoud } }
+$script:knopSnel.AutoSize = $false
+$script:tipsZij.SetToolTip($script:knopSnel, "In een klik: software bijwerken (wat standaard aan staat) en de veilige keuzes van Windows versnellen, met eerst een herstelpunt. Zonder vragen.`r`nSoftware verwijderen doet Snel onderhoud nooit.")
+function Start-SnelOnderhoud {
+    if ($script:uitvoeren -or $script:bezig) { Show-Melding 'BitFit is nog bezig. Probeer het zo meteen opnieuw.'; return }
+    $V = $script:modVersnellen
+    if (-not $V.Gescand) { Start-VersnelAnalyse }
+    foreach ($t in $V.Taken) {
+        if ($t.KanUitvoeren -and $t.Status -ne 'Gedaan' -and $t.Data.Risico -in 'Geen', 'Laag' -and $t.Groep -notin 'Processen', 'Onderhoud') { Set-Gekozen $t $true }
+    }
+    # Niets uit Software verwijderen: dat blijft altijd een eigen keuze
+    foreach ($t in $script:modVerwijderen.Taken) { if ($t.Gekozen) { Set-Gekozen $t $false } }
+    Update-Tellers
+    $script:maakHerstelpunt = $true; $script:vinkHerstel.Checked = $true
+    Write-Log 'Snel onderhoud gestart.'
+    if ($script:modBijwerken.Scannen) { $script:wachtendeStart = @($script:modBijwerken, $V); $script:wachtZonderVraag = $true; Update-Tellers; return }
+    Start-Uitvoeren @($script:modBijwerken, $V) -ZonderVraag
+}
 $script:knopStop = New-Knop 'Stoppen na deze actie' {
     $script:stopGevraagd = $true
     $script:knopStop.Enabled = $false
@@ -5885,7 +6414,7 @@ $vgLijn.Dock = 'Top'
 $vgLijn.Height = 1
 $vgLijn.BackColor = $script:kMint
 $vg.Controls.Add($vgLijn)
-$vg.Controls.AddRange(@($script:lblActie, $script:lblActieTijd, $script:lblFase, $script:balkActie, $script:lblTotaal, $script:lblTotaalTijd, $script:balkTotaal, $script:knopStart, $script:knopStop, $script:vinkHerstel))
+$vg.Controls.AddRange(@($script:lblActie, $script:lblActieTijd, $script:lblFase, $script:balkActie, $script:lblTotaal, $script:lblTotaalTijd, $script:balkTotaal, $script:knopStart, $script:knopSnel, $script:knopStop, $script:vinkHerstel))
 
 $vg.add_Resize({
     $w = $script:vg.ClientSize.Width
@@ -5894,8 +6423,10 @@ $vg.add_Resize({
     $xr = $w - $pad - $kb
     $script:knopStart.SetBounds($xr, (S 12), $kb, $kh)
     $script:knopStop.SetBounds($xr, (S 12), $kb, $kh)
+    $sb = S 150
+    $script:knopSnel.SetBounds(($xr - $sb - (S 12)), (S 12), $sb, $kh)
     $script:vinkHerstel.Location = New-Object System.Drawing.Point($xr, (S 64))
-    $lw = [Math]::Max((S 200), $xr - $pad - (S 28))
+    $lw = [Math]::Max((S 200), $xr - $sb - (S 12) - $pad - (S 28))
     $tw = S 160
     $script:lblActie.SetBounds($pad, (S 8), ($lw - $tw), (S 22))
     $script:lblActieTijd.SetBounds(($pad + $lw - $tw), (S 8), $tw, (S 22))
@@ -5918,7 +6449,8 @@ function Update-Voortgang {
         $tekst = 'Totaal: {0} van {1} klaar   ·   {2} gelukt   ·   {3} mislukt' -f $script:runKlaar, $script:runTotaal, $script:runOk, $script:runFout
         if ($script:stopGevraagd) { $tekst += '   ·   stopt na deze actie' }
         $script:lblTotaal.Text = $tekst
-        $script:lblTotaalTijd.Text = $(if ($script:runStart) { 'Doorlooptijd ' + (Format-Duur ($nu - $script:runStart)) } else { '' })
+        $rest = $null; try { $rest = Get-RestSchatting } catch { }
+        $script:lblTotaalTijd.Text = $(if ($script:runStart) { 'Doorlooptijd ' + (Format-Duur ($nu - $script:runStart)) + $(if ($null -ne $rest -and $script:runTotaal -gt 0) { '  ·  ' + (Format-Rest $rest) } else { '' }) } else { '' })
         $script:balkTotaal.Tag.Waarde = $(if ($script:runTotaal -gt 0) { $script:runKlaar / $script:runTotaal } else { 0.0 })
     } else {
         $scan = $script:scanModule
@@ -5973,6 +6505,7 @@ $script:secKlok = New-Object System.Windows.Forms.Timer
 $script:secKlok.Interval = 1000
 $script:secKlok.add_Tick({
     try { Update-Prestaties } catch { }
+    try { Test-OnderdelenMeting } catch { }
     try {
         if ($script:opstartFase -eq 1 -and -not $script:infoTaak) {
             $script:opstartFase = 2
@@ -5981,6 +6514,10 @@ $script:secKlok.add_Tick({
         } elseif ($script:opstartFase -eq 2 -and -not $script:modVerwijderen.Scannen -and -not $script:modBijwerken.Scannen) {
             $script:opstartFase = 0
             Start-UpdateZoeken
+            try { Start-OnderdelenMeting } catch { }
+            try { Update-SnelStart } catch { }
+            # Windows versnellen en Hardware versnellen vooraf bekijken, als je ze nog niet hebt geopend
+            if (-not $script:stil) { $script:voorafNa = (Get-Date).AddSeconds(10) }
             $script:volgendeUpdateCheck = (Get-Date).AddMinutes(3)
         } elseif ($script:opstartFase -eq 0 -and $script:volgendeUpdateCheck -and (Get-Date) -ge $script:volgendeUpdateCheck) {
             # Zolang BitFit open staat elke 3 minuten kijken, stil op de achtergrond
@@ -5993,11 +6530,20 @@ $script:secKlok.add_Tick({
         $wacht = $script:wachtendeStart
         $script:wachtendeStart = $null
         Update-Tellers
-        Invoke-Veilig { Start-Uitvoeren $wacht }
+        $zv = [bool]$script:wachtZonderVraag; $script:wachtZonderVraag = $false
+        Invoke-Veilig { Start-Uitvoeren $wacht -ZonderVraag:$zv }
     }
     try { Test-Info } catch { Write-Log "Hardware-info: $_" }
     try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
     try { Test-ZoekenUpdates } catch { Write-Log "Zoeken naar updates: $_" }
+    # In rust vooraf bekijken (idee: klaar als je erop klikt). Niet als BitFit bezig is of je net iets start.
+    if ($script:voorafNa -and (Get-Date) -ge $script:voorafNa -and -not $script:bezig -and -not $script:uitvoeren -and
+        -not $script:modBijwerken.Scannen -and -not $script:modVerwijderen.Scannen -and -not $script:modVersnellen.Gescand -and -not $script:modVersnellen.Scannen) {
+        $script:voorafNa = $null
+        $script:versnelAuto = $true
+        Write-Log 'Windows versnellen en Hardware versnellen: vooraf bekijken in rust.'
+        Start-VersnelVoorwerk
+    }
     # Windows versnellen meten zodra de lijst met software er is (dan zitten ze elkaar niet in de weg)
     if ($script:versnelAuto -and $script:opstartFase -ne 1 -and -not $script:bezig -and -not $script:modVerwijderen.Scannen) {
         $script:versnelAuto = $false
@@ -6020,6 +6566,7 @@ $form.add_FormClosing({
 })
 
 $form.add_Shown({
+    if ($script:opstartScherm) { try { $script:opstartScherm.Close(); $script:opstartScherm.Dispose() } catch { }; $script:opstartScherm = $null }
     Invoke-Veilig {
         $wa = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
         if ($script:form.Width -gt $wa.Width -or $script:form.Height -gt $wa.Height) { $script:form.WindowState = 'Maximized' }
@@ -6034,6 +6581,12 @@ $form.add_Shown({
         Write-Log "BitFit $script:versieNaam (intern $script:versie, $script:versieDatum) gestart op $env:COMPUTERNAME."
         if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
         Write-Opstart 'venster zichtbaar'
+        # Direct openen: de vorige uitslag van elk onderdeel meteen tonen; BitFit kijkt daarna opnieuw
+        if (-not $script:stil) {
+            Restore-SoftwareCache
+            foreach ($mod in @($script:modBijwerken, $script:modVersnellen, $script:modHardware)) { [void](Restore-Momentopname $mod) }
+            Write-Opstart 'vorige uitslag getoond'
+        }
         # Opstartvolgorde: 1. hardware-info, 2. software verwijderen en bijwerken inlezen,
         # 3. nieuwe versie van BitFit zoeken. Windows versnellen en Hardware versnellen pas bij aanklikken.
         Start-Info
@@ -6051,3 +6604,11 @@ $form.add_Shown({
 $script:animKlok.Stop()
 $script:secKlok.Stop()
 [Environment]::Exit(0)
+'@
+try {
+    . ([scriptblock]::Create($script:bitfitCode))
+} catch {
+    if ($script:opstartScherm) { try { $script:opstartScherm.Close() } catch { } }
+    try { [void][System.Windows.Forms.MessageBox]::Show("BitFit kon niet starten:`r`n`r`n$($_.Exception.Message)", 'BitFit') } catch { }
+    exit 1
+}
