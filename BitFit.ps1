@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.77 (16-12-2026) - VitAll IT
+    BitFit 0.78 (16-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -37,6 +37,10 @@ if (-not $beheerder -and $PSCommandPath) {
     exit
 }
 
+# Het opstartscherm draait in een eigen thread met een eigen berichtenlus. Zo blijven de stippen
+# springen terwijl deze thread de rest van BitFit inleest, en wordt het opstartscherm nooit de
+# eigenaar van het hoofdvenster (dat sloot in 0.76 het hoofdvenster mee).
+# Sluiten: $script:opstartScherm.Sluiten = $true (gebeurt zodra het hoofdvenster te zien is).
 $script:opstartScherm = $null
 if (-not ($Bijwerken -and $Stil)) {
     try {
@@ -54,31 +58,78 @@ if (-not ($Bijwerken -and $Stil)) {
             $script:taakbalkGezet = $true
         } catch { }
         [System.Windows.Forms.Application]::EnableVisualStyles()
-        $sp = New-Object System.Windows.Forms.Form
-        $sp.FormBorderStyle = 'None'; $sp.StartPosition = 'CenterScreen'; $sp.ShowInTaskbar = $false; $sp.TopMost = $true
-        $sp.BackColor = [System.Drawing.Color]::White
-        $sp.Size = New-Object System.Drawing.Size(420, 190)
-        $logo = Join-Path $PSScriptRoot 'BitFit-logo-zonder-punten.png'
-        if (Test-Path -LiteralPath $logo) {
-            $pb = New-Object System.Windows.Forms.PictureBox
-            $pb.SizeMode = 'Zoom'; $pb.SetBounds(60, 34, 300, 90)
-            $pb.Image = [System.Drawing.Image]::FromStream((New-Object System.IO.MemoryStream(, [IO.File]::ReadAllBytes($logo))))
-            $sp.Controls.Add($pb)
-        } else {
-            $lt = New-Object System.Windows.Forms.Label
-            $lt.Text = 'BitFit'; $lt.Font = New-Object System.Drawing.Font('Segoe UI', 36, [System.Drawing.FontStyle]::Bold)
-            $lt.ForeColor = [System.Drawing.Color]::FromArgb(30, 67, 155); $lt.TextAlign = 'MiddleCenter'; $lt.SetBounds(0, 30, 420, 90)
-            $sp.Controls.Add($lt)
-        }
-        $lb = New-Object System.Windows.Forms.Label
-        $lb.Text = 'BitFit start...'; $lb.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-        $lb.ForeColor = [System.Drawing.Color]::FromArgb(56, 131, 158); $lb.TextAlign = 'MiddleCenter'; $lb.SetBounds(0, 130, 420, 24)
-        $sp.Controls.Add($lb)
-        $balk = New-Object System.Windows.Forms.Panel
-        $balk.BackColor = [System.Drawing.Color]::FromArgb(255, 127, 39); $balk.SetBounds(0, 184, 420, 6)
-        $sp.Controls.Add($balk)
-        $sp.Show(); $sp.Refresh(); [System.Windows.Forms.Application]::DoEvents()
-        $script:opstartScherm = $sp
+
+        $sync = [hashtable]::Synchronized(@{ Sluiten = $false; Logo = (Join-Path $PSScriptRoot 'BitFit-logo-zonder-punten.png') })
+        $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+        $rsOp = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+        $rsOp.ApartmentState = 'STA'
+        $rsOp.ThreadOptions = 'ReuseThread'
+        $rsOp.Open()
+        $rsOp.SessionStateProxy.SetVariable('sync', $sync)
+        $psOp = [System.Management.Automation.PowerShell]::Create()
+        $psOp.Runspace = $rsOp
+        # Alleen .NET-aanroepen (geen cmdlets): deze werkruimte laadt zo min mogelijk, dus start snel
+        [void]$psOp.AddScript({
+            $sp = [System.Windows.Forms.Form]::new()
+            $sp.FormBorderStyle = 'None'; $sp.StartPosition = 'CenterScreen'; $sp.ShowInTaskbar = $false; $sp.TopMost = $true
+            $sp.BackColor = [System.Drawing.Color]::White
+            $sp.Size = [System.Drawing.Size]::new(420, 190)
+            $vlag = [System.Reflection.BindingFlags]'Instance,NonPublic'
+            [System.Windows.Forms.Control].GetProperty('DoubleBuffered', $vlag).SetValue($sp, $true, $null)
+            $beeld = $null
+            try { if ([IO.File]::Exists($sync.Logo)) { $beeld = [System.Drawing.Image]::FromStream([IO.MemoryStream]::new([IO.File]::ReadAllBytes($sync.Logo))) } } catch { }
+            $oranje = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 127, 39))
+            $klok = [System.Diagnostics.Stopwatch]::StartNew()
+            # Zelfde sprong als de stippen in het BitFit-venster, maar sneller na elkaar
+            $kf = @(@(0.0, 0.0), @(0.74, 0.0), @(0.79, -0.32), @(0.84, 0.0), @(0.88, -0.12), @(0.92, 0.0), @(1.0, 0.0))
+            $sp.add_Paint({
+                param($afz, $e)
+                try {
+                    $g = $e.Graphics
+                    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $tekstKleur = [System.Drawing.Color]::FromArgb(56, 131, 158)
+                    if ($beeld) {
+                        $h = [single]84
+                        $w = [single]($h * $beeld.Width / $beeld.Height)
+                        if ($w -gt 300) { $w = [single]300; $h = [single]($w * $beeld.Height / $beeld.Width) }
+                        $x = [single]((420 - $w) / 2); $y = [single](34 + (90 - $h) / 2)
+                        $g.DrawImage($beeld, $x, $y, $w, $h)
+                        $em = [double]$h * 1000.0 / 980.0
+                        $t = $klok.Elapsed.TotalSeconds
+                        $fx = @(0.3388, 0.8004)
+                        for ($i = 0; $i -lt 2; $i++) {
+                            $f = (($t + 1.6 - 0.35 * $i) % 2.4) / 2.4
+                            $dy = 0.0
+                            for ($k = 0; $k -lt 6; $k++) {
+                                $a = $kf[$k]; $b = $kf[$k + 1]
+                                if ($f -ge $a[0] -and $f -le $b[0] -and $b[0] -gt $a[0]) {
+                                    $u = ($f - $a[0]) / ($b[0] - $a[0])
+                                    $s = $(if ($u -lt 0.5) { 4 * $u * $u * $u } else { 1 - [Math]::Pow(-2 * $u + 2, 3) / 2 })
+                                    $dy = $a[1] + ($b[1] - $a[1]) * $s; break
+                                }
+                            }
+                            $r = [single](0.0879 * $h)
+                            $cx = [single]($x + $fx[$i] * $w)
+                            $cy = [single]($y + 0.2164 * $h + $dy * $em)
+                            $g.FillEllipse($oranje, [single]($cx - $r), [single]($cy - $r), [single](2 * $r), [single](2 * $r))
+                        }
+                    } else {
+                        [System.Windows.Forms.TextRenderer]::DrawText($g, 'BitFit', [System.Drawing.Font]::new('Segoe UI', 36, [System.Drawing.FontStyle]::Bold), [System.Drawing.Rectangle]::new(0, 30, 420, 90), [System.Drawing.Color]::FromArgb(30, 67, 155), [System.Windows.Forms.TextFormatFlags]'HorizontalCenter,VerticalCenter')
+                    }
+                    [System.Windows.Forms.TextRenderer]::DrawText($g, 'BitFit start...', [System.Drawing.Font]::new('Segoe UI', 10), [System.Drawing.Rectangle]::new(0, 130, 420, 24), $tekstKleur, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter,VerticalCenter')
+                    $g.FillRectangle($oranje, 0, 184, 420, 6)
+                } catch { }
+            })
+            $tik = [System.Windows.Forms.Timer]::new()
+            $tik.Interval = 30
+            $tik.add_Tick({ if ($sync.Sluiten) { $tik.Stop(); $sp.Close() } else { $sp.Invalidate() } })
+            $tik.Start()
+            [System.Windows.Forms.Application]::Run($sp)
+            $tik.Dispose(); $oranje.Dispose(); if ($beeld) { $beeld.Dispose() }
+        })
+        $sync.Taak = $psOp.BeginInvoke()
+        $script:opstartScherm = $sync
     } catch { $script:opstartScherm = $null }
 }
 
@@ -89,8 +140,8 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.49'
-$script:versieNaam = '0.77'
+$script:versie = '2.50'
+$script:versieNaam = '0.78'
 $script:versieDatum = '16-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -563,6 +614,8 @@ function Restore-Momentopname($Module) {
         $Module.Taken.Clear()
         $kop = "(Uitslag van {0:dd-MM HH:mm}. BitFit kijkt opnieuw; daarna kun je hier weer iets aanvinken.)`r`n`r`n" -f $datum
         foreach ($r in @($m.Rijen)) {
+            # 'Opnieuw opstarten' kan na een herstart al achterhaald zijn: die regel alleen uit de nieuwe analyse
+            if ([string]$r.Titel -eq 'Opnieuw opstarten') { continue }
             $kl = @(); if ($r.Rood) { $kl += , @(0, $script:kHoog, $true) }
             New-Taak -Module $Module -Groep ([string]$r.Groep) -Titel ([string]$r.Titel) -Toelichting ($kop + [string]$r.Toelichting) -Kolommen @($r.Kolommen) `
                 -Data @{ Volgorde = $r.Volgorde; Impact = [string]$r.Impact; Voorlopig = $true } -Kleuren $kl -Grijs ([bool]$r.Grijs) `
@@ -726,7 +779,6 @@ function Update-Tellers {
             $script:knopStart.Enabled = ($totaal -gt 0 -and -not $script:uitvoeren)
         }
     }
-    if ($script:knopSnel) { $script:knopSnel.Visible = -not $script:uitvoeren; $script:knopSnel.Enabled = -not $script:uitvoeren -and -not $script:wachtendeStart }
     Update-Voortgang
 }
 
@@ -2418,8 +2470,10 @@ function Invoke-Analyse {
     }
 
     # ---------------------------------------------------------- herstart
-    $herstartOpen = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
-                    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    $hsWU = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+    $hsCBS = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+    $herstartOpen = ($hsWU -or $hsCBS)
+    Write-Log ("Herstart: opgestart {0:dd-MM HH:mm} ({1:N1} uur geleden); Windows Update wacht: {2}; onderdelenopslag wacht: {3}" -f $os.LastBootUpTime, $uptime.TotalHours, $hsWU, $hsCBS)
     if ($herstartOpen -or $uptime.TotalDays -ge 3) {
         $reden = @()
         if ($herstartOpen) { $reden += 'Windows Update wacht op een herstart' }
@@ -4668,14 +4722,14 @@ function Request-Uitvoeren([object[]]$Modules) {
     Start-Uitvoeren $Modules
 }
 
-function Start-Uitvoeren([object[]]$Modules, [switch]$ZonderVraag) {
+function Start-Uitvoeren([object[]]$Modules) {
     if ($script:bezig) { return }
     $Modules = @($Modules | Where-Object { $_.Sleutel -ne 'hardware' })   # alleen advies, niets uit te voeren
     # Leest een onderdeel nog in op de achtergrond? Dan eerst wachten (of zonder dat onderdeel verder)
     $lezend = @($Modules | Where-Object { $_.Scannen })
     if ($lezend.Count) {
         $namen = ($lezend | ForEach-Object { $_.Naam }) -join ' en '
-        if ($script:stil -or $ZonderVraag -or (Show-Vraag "$namen is nog aan het inlezen.`r`n`r`nWachten tot dat klaar is en meenemen wat je daar aanvinkt of wat standaard aan staat?`r`n(Nee = zonder $namen verder)")) {
+        if ($script:stil -or (Show-Vraag "$namen is nog aan het inlezen.`r`n`r`nWachten tot dat klaar is en meenemen wat je daar aanvinkt of wat standaard aan staat?`r`n(Nee = zonder $namen verder)")) {
             $script:uitvoeren = $true
             Set-Bezig $true
             $script:runStart = Get-Date; $script:actieStart = Get-Date; $script:runTotaal = 0; $script:runKlaar = 0
@@ -4701,7 +4755,7 @@ function Start-Uitvoeren([object[]]$Modules, [switch]$ZonderVraag) {
     # Alleen bijwerken is veilig en terug te zetten: dan geen bevestiging. Verwijderen en
     # versnellen veranderen de pc wel; daarvoor eerst het overzicht laten zien.
     $alleenBijwerken = (@($taken | Where-Object { $_.Module -ne $script:modBijwerken }).Count -eq 0)
-    if (-not $script:stil -and -not $alleenBijwerken -and -not $ZonderVraag) {
+    if (-not $script:stil -and -not $alleenBijwerken) {
         $regels = @()
         foreach ($mod in $Modules) {
             $eigen = @($taken | Where-Object { $_.Module -eq $mod })
@@ -4816,8 +4870,17 @@ function Start-Uitvoeren([object[]]$Modules, [switch]$ZonderVraag) {
             Set-Status 'Controleren of er na het bijwerken nog nieuwe updates zijn...'
             Write-Log "Na het bijwerken opnieuw zoeken (ronde $ronde)."
             Start-ZoekenUpdates
-            while ($script:modBijwerken.Scannen) { Wait-Even 0.5; Test-ZoekenUpdates; if ($script:stopGevraagd) { break } }
+            # Windows Update kan lang blijven zoeken als het nog met een installatie bezig is (bijvoorbeeld
+            # Store-apps of Defender). Na 2 minuten niet meer wachten: het zoeken loopt op de achtergrond door
+            # en de lijst van Software bijwerken vult zich daarna vanzelf.
+            $zoekTot = (Get-Date).AddMinutes(2)
+            while ($script:modBijwerken.Scannen -and (Get-Date) -lt $zoekTot) { Wait-Even 0.5; Test-ZoekenUpdates; if ($script:stopGevraagd) { break } }
             if ($script:stopGevraagd) { break }
+            if ($script:modBijwerken.Scannen) {
+                $nog = @(); if (-not $script:modBijwerken.Extra.ZoekWG.Handle.IsCompleted) { $nog += 'winget' }; if (-not $script:modBijwerken.Extra.ZoekWU.Handle.IsCompleted) { $nog += 'Windows Update' }
+                Write-Log ("Opnieuw zoeken duurt langer dan 2 minuten (nog bezig: {0}); BitFit rondt af en zoekt op de achtergrond verder." -f ($nog -join ' en '))
+                break
+            }
             $al = @($taken | ForEach-Object { $_.Titel })
             $nieuw = @(Get-GekozenTaken $script:modBijwerken | Where-Object { $_.Titel -notin $al })
             if (-not $nieuw.Count) { Write-Log 'Geen nieuwe updates meer gevonden.'; break }
@@ -6379,26 +6442,6 @@ $script:knopStart = New-Knop 'Alles starten (0)' { Invoke-Veilig { Request-Uitvo
 $script:knopStart.AutoSize = $false
 $script:knopStart.Font = $script:fGroot
 $script:knopStart.Enabled = $false
-# Snel onderhoud: bijwerken (wat standaard aan staat) + de veilige keuzes van Windows versnellen,
-# met een herstelpunt, zonder vragen
-$script:knopSnel = New-Knop 'Snel onderhoud' { Invoke-Veilig { Start-SnelOnderhoud } }
-$script:knopSnel.AutoSize = $false
-$script:tipsZij.SetToolTip($script:knopSnel, "In een klik: software bijwerken (wat standaard aan staat) en de veilige keuzes van Windows versnellen, met eerst een herstelpunt. Zonder vragen.`r`nSoftware verwijderen doet Snel onderhoud nooit.")
-function Start-SnelOnderhoud {
-    if ($script:uitvoeren -or $script:bezig) { Show-Melding 'BitFit is nog bezig. Probeer het zo meteen opnieuw.'; return }
-    $V = $script:modVersnellen
-    if (-not $V.Gescand) { Start-VersnelAnalyse }
-    foreach ($t in $V.Taken) {
-        if ($t.KanUitvoeren -and $t.Status -ne 'Gedaan' -and $t.Data.Risico -in 'Geen', 'Laag' -and $t.Groep -notin 'Processen', 'Onderhoud') { Set-Gekozen $t $true }
-    }
-    # Niets uit Software verwijderen: dat blijft altijd een eigen keuze
-    foreach ($t in $script:modVerwijderen.Taken) { if ($t.Gekozen) { Set-Gekozen $t $false } }
-    Update-Tellers
-    $script:maakHerstelpunt = $true; $script:vinkHerstel.Checked = $true
-    Write-Log 'Snel onderhoud gestart.'
-    if ($script:modBijwerken.Scannen) { $script:wachtendeStart = @($script:modBijwerken, $V); $script:wachtZonderVraag = $true; Update-Tellers; return }
-    Start-Uitvoeren @($script:modBijwerken, $V) -ZonderVraag
-}
 $script:knopStop = New-Knop 'Stoppen na deze actie' {
     $script:stopGevraagd = $true
     $script:knopStop.Enabled = $false
@@ -6414,7 +6457,7 @@ $vgLijn.Dock = 'Top'
 $vgLijn.Height = 1
 $vgLijn.BackColor = $script:kMint
 $vg.Controls.Add($vgLijn)
-$vg.Controls.AddRange(@($script:lblActie, $script:lblActieTijd, $script:lblFase, $script:balkActie, $script:lblTotaal, $script:lblTotaalTijd, $script:balkTotaal, $script:knopStart, $script:knopSnel, $script:knopStop, $script:vinkHerstel))
+$vg.Controls.AddRange(@($script:lblActie, $script:lblActieTijd, $script:lblFase, $script:balkActie, $script:lblTotaal, $script:lblTotaalTijd, $script:balkTotaal, $script:knopStart, $script:knopStop, $script:vinkHerstel))
 
 $vg.add_Resize({
     $w = $script:vg.ClientSize.Width
@@ -6423,17 +6466,16 @@ $vg.add_Resize({
     $xr = $w - $pad - $kb
     $script:knopStart.SetBounds($xr, (S 12), $kb, $kh)
     $script:knopStop.SetBounds($xr, (S 12), $kb, $kh)
-    $sb = S 150
-    $script:knopSnel.SetBounds(($xr - $sb - (S 12)), (S 12), $sb, $kh)
     $script:vinkHerstel.Location = New-Object System.Drawing.Point($xr, (S 64))
-    $lw = [Math]::Max((S 200), $xr - $sb - (S 12) - $pad - (S 28))
+    $lw = [Math]::Max((S 200), $xr - $pad - (S 28))
     $tw = S 160
+    $tw2 = [Math]::Min((S 330), [int]($lw / 2))   # doorlooptijd + 'nog ca. X min'
     $script:lblActie.SetBounds($pad, (S 8), ($lw - $tw), (S 22))
     $script:lblActieTijd.SetBounds(($pad + $lw - $tw), (S 8), $tw, (S 22))
     $script:lblFase.SetBounds($pad, (S 30), $lw, (S 18))
     $script:balkActie.SetBounds($pad, (S 50), $lw, (S 6))
-    $script:lblTotaal.SetBounds($pad, (S 60), ($lw - $tw), (S 20))
-    $script:lblTotaalTijd.SetBounds(($pad + $lw - $tw), (S 60), $tw, (S 20))
+    $script:lblTotaal.SetBounds($pad, (S 60), ($lw - $tw2), (S 20))
+    $script:lblTotaalTijd.SetBounds(($pad + $lw - $tw2), (S 60), $tw2, (S 20))
     $script:balkTotaal.SetBounds($pad, (S 83), $lw, (S 6))
 })
 
@@ -6450,7 +6492,7 @@ function Update-Voortgang {
         if ($script:stopGevraagd) { $tekst += '   ·   stopt na deze actie' }
         $script:lblTotaal.Text = $tekst
         $rest = $null; try { $rest = Get-RestSchatting } catch { }
-        $script:lblTotaalTijd.Text = $(if ($script:runStart) { 'Doorlooptijd ' + (Format-Duur ($nu - $script:runStart)) + $(if ($null -ne $rest -and $script:runTotaal -gt 0) { '  ·  ' + (Format-Rest $rest) } else { '' }) } else { '' })
+        $script:lblTotaalTijd.Text = $(if ($script:runStart) { 'Doorlooptijd ' + (Format-Duur ($nu - $script:runStart)) + $(if ($null -ne $rest -and $script:runTotaal -gt 0 -and $script:runKlaar -lt $script:runTotaal) { '  ·  ' + (Format-Rest $rest) } else { '' }) } else { '' })
         $script:balkTotaal.Tag.Waarde = $(if ($script:runTotaal -gt 0) { $script:runKlaar / $script:runTotaal } else { 0.0 })
     } else {
         $scan = $script:scanModule
@@ -6530,8 +6572,7 @@ $script:secKlok.add_Tick({
         $wacht = $script:wachtendeStart
         $script:wachtendeStart = $null
         Update-Tellers
-        $zv = [bool]$script:wachtZonderVraag; $script:wachtZonderVraag = $false
-        Invoke-Veilig { Start-Uitvoeren $wacht -ZonderVraag:$zv }
+        Invoke-Veilig { Start-Uitvoeren $wacht }
     }
     try { Test-Info } catch { Write-Log "Hardware-info: $_" }
     try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
@@ -6566,7 +6607,7 @@ $form.add_FormClosing({
 })
 
 $form.add_Shown({
-    if ($script:opstartScherm) { try { $script:opstartScherm.Close(); $script:opstartScherm.Dispose() } catch { }; $script:opstartScherm = $null }
+    if ($script:opstartScherm) { $script:opstartScherm.Sluiten = $true; $script:opstartScherm = $null; try { $script:form.Activate() } catch { } }
     Invoke-Veilig {
         $wa = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
         if ($script:form.Width -gt $wa.Width -or $script:form.Height -gt $wa.Height) { $script:form.WindowState = 'Maximized' }
@@ -6600,10 +6641,6 @@ $form.add_Shown({
     }
 })
 
-# Het opstartscherm moet weg vóór ShowDialog. ShowDialog maakt het actieve venster de eigenaar van het
-# hoofdvenster; was dat het opstartscherm, dan sloot Windows het hoofdvenster mee zodra het opstartscherm
-# dichtging (0.76: opstartscherm even te zien, daarna niets).
-if ($script:opstartScherm) { try { $script:opstartScherm.Close(); $script:opstartScherm.Dispose() } catch { }; $script:opstartScherm = $null }
 [void]$form.ShowDialog()
 $script:animKlok.Stop()
 $script:secKlok.Stop()
@@ -6612,7 +6649,7 @@ $script:secKlok.Stop()
 try {
     . ([scriptblock]::Create($script:bitfitCode))
 } catch {
-    if ($script:opstartScherm) { try { $script:opstartScherm.Close() } catch { } }
+    if ($script:opstartScherm) { $script:opstartScherm.Sluiten = $true }
     try { [void][System.Windows.Forms.MessageBox]::Show("BitFit kon niet starten:`r`n`r`n$($_.Exception.Message)", 'BitFit') } catch { }
     exit 1
 }
