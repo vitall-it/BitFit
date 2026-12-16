@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.70 (15-12-2026) - VitAll IT
+    BitFit 0.72 (16-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,9 +22,9 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.42'
-$script:versieNaam = '0.70'
-$script:versieDatum = '15-12-2026'
+$script:versie = '2.44'
+$script:versieNaam = '0.72'
+$script:versieDatum = '16-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -1687,8 +1687,11 @@ $script:openOpslagMeten = {
                         $waarde = '{0:N0}' -f $getal
                         $waarden[$test[1]] = $getal
                         if ($test[1] -eq '-seq -read') { $lees = $getal }
+                    } else {
+                        $kort = ($tekst -replace '\s+', ' ').Trim()
+                        Write-Log ("WinSAT {0}: {1} gaf geen uitslag (afsluitcode {2}): {3}" -f $letter, $test[1], $(try { $p.ExitCode } catch { '?' }), $kort.Substring(0, [Math]::Min(400, $kort.Length)))
                     }
-                } catch { } finally { Remove-Item -LiteralPath $bestand -Force -ErrorAction SilentlyContinue }
+                } catch { Write-Log "WinSAT ${letter}: $($test[1]) starten mislukt: $($_.Exception.Message)" } finally { Remove-Item -LiteralPath $bestand -Force -ErrorAction SilentlyContinue }
                 $uit += "$($test[0]) $waarde MB/s"
             }
             # Duidelijk trager dan normaal voor dit soort schijf? Dan rood.
@@ -1703,11 +1706,21 @@ $script:openOpslagMeten = {
         $script:scanModule = $null
         Set-Bezig $false
     }
+    Write-Log ("Opslag gemeten: " + ($regels -join ' | '))
+    # Niets gemeten? Dan de vorige meting laten staan en zeggen waarom
+    if (-not @($metingen | Where-Object { $null -ne $_.Lezen -or $null -ne $_.Schrijven }).Count) {
+        if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
+        $accu = $false
+        try { $accu = @(Get-CimInstance Win32_Battery -ErrorAction Stop | Where-Object { [int]$_.BatteryStatus -eq 1 }).Count -gt 0 } catch { }
+        Show-Melding ("WinSAT gaf geen meetuitslag, dus er is niets bewaard.`r`n`r`n{0}Wat WinSAT wel zei, staat in het logboek (Meer > Logboek openen, regels die beginnen met WinSAT)." -f $(if ($accu) { "Deze laptop draait op de accu. WinSAT meet vaak niet op de accu: sluit de lader aan en probeer het opnieuw.`r`n`r`n" } else { '' })) 'Warning'
+        return
+    }
     # Vastleggen, zodat de uitslag blijft staan (ook na herstarten van BitFit)
     # [object[]] van gewone hashtables: zo schrijft Windows PowerShell 5.1 een nette lijst in het JSON-bestand
     $script:instellingen['Schijfmeting'] = @{ Datum = (Get-Date).ToString('s'); Schijven = [object[]]$metingen }
     Save-Instellingen
-    Write-Log ("Opslag gemeten: " + ($regels -join ' | '))
+    $terug = Get-SchijfMeting
+    Write-Log $(if ($terug) { "Schijfmeting bewaard: $(@($terug.Schijven).Count) schijf/schijven." } else { 'Schijfmeting bewaard, maar niet terug te lezen.' })
     if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info; $M.InfoLabel.ForeColor = $script:kGrijs }
     # De regel Meer opslag en de conclusie opnieuw opbouwen met de nieuwe meting
     try {
@@ -1742,7 +1755,7 @@ function Get-SchijfMeting {
             if ($datum -isnot [datetime]) { $datum = [datetime]::Parse([string]$datum, [Globalization.CultureInfo]::InvariantCulture) }
             if ($lijst.Count) { return [pscustomobject]@{ Datum = $datum; Schijven = $lijst } }
         }
-    } catch { }
+    } catch { try { Write-Log "Schijfmeting lezen mislukt: $($_.Exception.Message)" } catch { } }
     return $null
 }
 function Format-MBs($Waarde) { $(if ($null -ne $Waarde -and "$Waarde" -ne '') { '{0:N0} MB/s' -f [double]$Waarde } else { '?' }) }
@@ -1960,11 +1973,67 @@ function Set-HwConclusie {
     } else {
         $zin = 'Geen enkele upgrade maakt deze pc merkbaar sneller. Opruimen en minder opstartprogramma''s (de groepen hieronder) leveren meer op dan nieuwe onderdelen.'
     }
+    $gratis = @($volg | Where-Object { $_.Gratis -and $rangImpact[$_.Impact] -ge 1 })
+    if ($gratis.Count) { $zin = "Eerst gratis: $((@($gratis | ForEach-Object { $_.Naam.ToLower() })) -join '; '). Daarna: " + $zin.Substring(0, 1).ToLower() + $zin.Substring(1) }
     if (@($advies | Where-Object { $_.Leeg }).Count) { $zin += ' De accu is defect: vervangen loont, vooral voor betrouwbaarheid (niet uitvallen zonder stekker, firmware-updates), nauwelijks voor snelheid.' }
     Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
         -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
     $nUp = Get-UpgradeAantal
     $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 upgrade-advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
+}
+
+# --- Verborgen remmen die niets kosten om op te lossen
+
+# Geheugen: draait het op de snelheid die op de repen staat (XMP/EXPO aan)? En in dual channel?
+function Get-GeheugenRemmen($Modules, [bool]$Laptop, [string]$Type) {
+    $mods = @($Modules)
+    $r = [ordered]@{ Snel = $null; Kanaal = $null }
+    if (-not $mods.Count -or $Type -like 'LPDDR*') { return [pscustomobject]$r }
+    # Snelheid: wat de reep aankan (SPD of typenummer) tegenover wat het nu draait
+    $nom = 0; $bron = 'de geheugenrepen'
+    foreach ($m in $mods) {
+        if ([int]$m.Speed -gt $nom) { $nom = [int]$m.Speed }
+        $pn = ([string]$m.PartNumber).Trim()
+        $uitPn = 0
+        if ($pn -match '(\d{4})C\d{2}') { $uitPn = [int]$Matches[1] }                                  # G.Skill, Corsair: ...3600C18
+        elseif ($pn -match '^KF\d?(\d{2})C\d{2}') { $uitPn = [int]$Matches[1] * 100 }                  # Kingston Fury: KF436C18 = 3600
+        elseif ($pn -match '^BL\w*?\d+G(\d{2})C\d{2}') { $uitPn = [int]$Matches[1] * 100 }              # Crucial Ballistix: BL16G36C16 = 3600
+        if ($uitPn -ge 1600 -and $uitPn -le 10000 -and $uitPn -gt $nom) { $nom = $uitPn; $bron = "het typenummer ($pn)" }
+    }
+    $spd = [int](@($mods | ForEach-Object { [int]$_.Speed }) | Measure-Object -Maximum).Maximum
+    $nu = [int](@($mods | ForEach-Object { [int]$_.ConfiguredClockSpeed }) | Measure-Object -Minimum).Minimum
+    if ($nu -gt 0 -and $nom -gt 0) {
+        # Sommige pc's geven de klok in MHz (de helft van MT/s); herkenbaar doordat het precies de helft van de reep is
+        if ($nu * 2 -ge $spd * 0.95 -and $nu * 2 -le $spd * 1.05) { $nu = $nu * 2 }
+        $r.Snel = [pscustomobject]@{ Nu = $nu; Nominaal = $nom; Bron = $bron; Traag = ($nu -lt $nom * 0.92) }
+    }
+    # Kanalen: uit de namen van de sloten (Channel A / B)
+    $kan = @($mods | ForEach-Object {
+        $t = "$($_.BankLabel) $($_.DeviceLocator)"
+        if ($t -match 'CHANNEL\s*([A-H])\b' -or $t -match 'Channel([A-H])' -or $t -match '\bCH(?:ANNEL)?[ _-]?([A-H])\b') { $Matches[1].ToUpper() } else { '?' }
+    })
+    if ($mods.Count -eq 1) {
+        $r.Kanaal = [pscustomobject]@{ Stand = 'enkel'; Uitleg = 'Er zit maar één geheugenreep in, dus werkt het geheugen in single channel.' }
+    } elseif ($kan -notcontains '?' -and @($kan | Select-Object -Unique).Count -eq 1) {
+        $r.Kanaal = [pscustomobject]@{ Stand = 'verkeerd'; Uitleg = "Alle geheugenrepen zitten in kanaal $($kan[0]); dan werkt het geheugen in single channel." }
+    } elseif ($kan -notcontains '?') {
+        $r.Kanaal = [pscustomobject]@{ Stand = 'dual'; Uitleg = "De repen zitten verdeeld over de kanalen ($((@($kan | Select-Object -Unique)) -join ' en ')): dual channel." }
+    } else {
+        $r.Kanaal = [pscustomobject]@{ Stand = 'onbekend'; Uitleg = "Er zitten $($mods.Count) repen in. Uit de namen van de sloten kan BitFit niet opmaken of ze in dual channel werken." }
+    }
+    return [pscustomobject]$r
+}
+
+# Processor: hoe vaak meldde Windows dat de firmware de processor afremde (hitte, stroom, zwakke lader)?
+function Get-Afremmen {
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 2000 -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -match 'NoMatchingEventsFound') { return [pscustomobject]@{ Ok = $true; Aantal = 0; Dagen = 0; Laatst = $null } }
+        return [pscustomobject]@{ Ok = $false; Aantal = 0; Dagen = 0; Laatst = $null }
+    }
+    $dagen = @($ev | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
+    [pscustomobject]@{ Ok = $true; Aantal = $ev.Count; Dagen = $dagen; Laatst = $(if ($ev.Count) { $ev[0].TimeCreated } else { $null }) }
 }
 
 # ================================================================== analyse
@@ -2539,6 +2608,60 @@ function Invoke-Analyse {
     Add-Suggestie -Categorie 'Hardware' -Titel $hTitel -Impact $hImpact -Kosten $hKosten -Verdict $hVerdict -Volgorde 51 -TitelRood:($slecht.Count -gt 0) `
         -Toelichting ("{0}`r`n`r`nWat de schijf zelf bijhoudt (SMART):`r`n{1}`r`n`r`nSlijtage is bij een SSD het deel van de verwachte levensduur dat op is; niet elke schijf geeft dit door. De gemeten snelheid staat bij Meer opslag." -f $hTekst, ($schijfRegels -join "`r`n"))
 
+    # --- Verborgen remmen: geheugensnelheid, dual channel en afremmen van de processor
+    try {
+        $rem = Get-GeheugenRemmen $modules $isLaptopPc $ga.Type
+        if ($rem.Snel) {
+            $s = $rem.Snel
+            if ($s.Traag -and -not $isLaptopPc) {
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Geheugen draait op {0} van {1} MHz" -f $s.Nu, $s.Nominaal) -Impact 'Middel' -Kosten 'gratis' -Verdict 'XMP/EXPO aanzetten' -Volgorde 41 -TitelRood `
+                    -Toelichting ("Het geheugen kan volgens {0} {1} MHz aan, maar draait nu op {2} MHz. Bij losse pc's staat de snelle stand (XMP bij Intel, EXPO of DOCP bij AMD) vaak uit; het geheugen loopt dan op een veilige, langzame standaard.`r`n`r`nWat je merkt: alles wat veel met geheugen werkt (spellen, foto's, de ingebouwde videochip) wordt merkbaar sneller, zonder iets te kopen.`r`n`r`nZo zet je het aan: start de pc opnieuw en druk tijdens het opstarten op Delete of F2 voor de BIOS. Zoek naar XMP, EXPO, DOCP of 'Memory profile', kies Profiel 1, sla op (meestal F10) en herstart. Start de pc daarna niet goed op, dan zet de BIOS het vanzelf terug of zet je het weer uit.`r`n`r`nBitFit verandert zelf niets aan de BIOS." -f $s.Bron, $s.Nominaal, $s.Nu) `
+                    -Openen $openInstelling -Data @{ Uri = (Get-YoutubeLink "enable XMP EXPO BIOS $(([string]$bord.Manufacturer).Trim())") } -OpenenTekst 'Uitlegvideo (YouTube)'
+                $advies += @{ Naam = 'Geheugen op volle snelheid (XMP/EXPO, gratis)'; Impact = 'Middel'; Verdict = 'Gratis'; Gratis = $true }
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Geheugensnelheid: {0} MHz (in orde)" -f $s.Nu) -Impact 'Geen' -Kosten '' -Verdict 'In orde' -Volgorde 41 `
+                    -Toelichting $(if ($s.Traag) { "Het geheugen draait op $($s.Nu) MHz; volgens $($s.Bron) kan het $($s.Nominaal) MHz. Bij laptops bepaalt de fabrikant de snelheid en is dat niet aan te passen." } else { "Het geheugen draait op de snelheid die op de repen staat ($($s.Nu) MHz)." })
+            }
+        }
+        if ($rem.Kanaal) {
+            $k = $rem.Kanaal
+            if ($k.Stand -eq 'enkel' -or $k.Stand -eq 'verkeerd') {
+                # Zonder losse videokaart gebruikt de videochip het werkgeheugen: dan scheelt dual channel veel
+                $losseGpu = @(@($vw.Apparaten.Gpu) | Where-Object { [string]$_ -match 'NVIDIA|Radeon RX|Radeon Pro|Arc A|Arc B' }).Count
+                $kImpact = $(if (-not $losseGpu) { 'Middel' } else { 'Klein' })
+                $kOplos = $(if ($k.Stand -eq 'verkeerd') {
+                    "Oplossing (gratis): zet de repen in de sloten die de handleiding van het moederbord voor twee repen aangeeft (meestal A2 en B2, het tweede en vierde slot vanaf de processor)."
+                } elseif ($ga.Kan -eq $false -or $ga.Vrij -eq 0) {
+                    "Er is geen vrij slot; een tweede reep erbij kan hier niet. Bij vervanging van het geheugen: kies twee repen in plaats van één."
+                } else {
+                    "Oplossing: zet een tweede, gelijke reep in het vrije slot ($($ga.Naam)). Dat geeft meer geheugen én dual channel."
+                })
+                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($k.Stand -eq 'verkeerd') { '    ↳ Geheugen in single channel (repen in verkeerde sloten)' } else { '    ↳ Geheugen in single channel (één reep)' }) -Impact $kImpact -Kosten $(if ($k.Stand -eq 'verkeerd') { 'gratis' } else { 'prijs van één reep' }) `
+                    -Verdict $(if ($k.Stand -eq 'verkeerd') { 'Repen verplaatsen' } else { 'Tweede reep' }) -Volgorde 42 -TitelRood `
+                    -Toelichting ("{0} Het geheugen is dan half zo snel bereikbaar als met twee repen in dual channel.`r`n`r`nWat je merkt: vooral bij een ingebouwde videochip (spellen, video) en bij zware programma's. Kantoorwerk merkt het minder.`r`n`r`n{1}" -f $k.Uitleg, $kOplos)
+                $advies += @{ Naam = $(if ($k.Stand -eq 'verkeerd') { 'Geheugen in dual channel zetten (gratis)' } else { 'Tweede geheugenreep voor dual channel' }); Impact = $kImpact; Verdict = $(if ($k.Stand -eq 'verkeerd') { 'Gratis' } else { 'Goed' }); Gratis = ($k.Stand -eq 'verkeerd') }
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($k.Stand -eq 'dual') { '    ↳ Dual channel: in orde' } else { '    ↳ Dual channel: niet vast te stellen' }) -Impact 'Geen' -Kosten '' -Verdict $(if ($k.Stand -eq 'dual') { 'In orde' } else { '' }) -Volgorde 42 -Toelichting $k.Uitleg
+            }
+        }
+        Write-Log ("Geheugenremmen: snelheid {0}; kanalen {1}" -f $(if ($rem.Snel) { "$($rem.Snel.Nu) van $($rem.Snel.Nominaal) MHz" } else { 'onbekend' }), $(if ($rem.Kanaal) { $rem.Kanaal.Stand } else { 'n.v.t.' }))
+    } catch { Write-Log "Geheugenremmen: $($_.Exception.Message)" }
+    try {
+        $af = Get-Afremmen
+        if ($af.Ok) {
+            if ($af.Dagen -ge 3) {
+                $afImpact = $(if ($af.Dagen -ge 7) { 'Middel' } else { 'Klein' })
+                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Processor afgeremd op {0} dagen (30 dagen)" -f $af.Dagen) -Impact $afImpact -Kosten 'gratis of goedkoop' -Verdict 'Oorzaak wegnemen' -Volgorde 21 -TitelRood `
+                    -Toelichting ("Windows meldde de afgelopen 30 dagen {0} keer, op {1} verschillende dagen, dat de firmware de processor langzamer liet lopen (laatste keer {2:dd-MM-yyyy HH:mm}). Dat gebeurt als de processor te warm wordt of te weinig stroom krijgt.`r`n`r`nWat je merkt: de pc wordt na een paar minuten zwaar werk ineens trager, en de ventilator blaast hard.`r`n`r`nMeest voorkomende oorzaken, van gratis naar duurder:`r`n- {3}`r`n- Ventilatoren en roosters vol stof: schoonblazen met perslucht (pc uit).`r`n- De pc staat op een zachte ondergrond of tegen een muur, zodat de lucht niet weg kan.`r`n- Een BIOS-update (zie de regel Moederbord).`r`n- Oude koelpasta: laten vervangen bij een pc ouder dan vijf jaar." -f $af.Aantal, $af.Dagen, $af.Laatst, $(if ($isLaptopPc) { 'Een lader met te weinig vermogen (gebruik de originele lader) of werken op de accu met de energiestand op zuinig.' } else { 'De energiestand van Windows op zuinig (zie Windows versnellen > Instellingen).' }))
+                $advies += @{ Naam = 'Afremmen verhelpen (stof, lader, ventilatie)'; Impact = $afImpact; Verdict = 'Gratis of goedkoop'; Gratis = $true }
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($af.Aantal) { "    ↳ Afremmen: $($af.Aantal) keer, op $($af.Dagen) dag(en) (in orde)" } else { '    ↳ Afremmen door hitte of stroom: niet gezien' }) -Impact 'Geen' -Kosten '' -Verdict 'In orde' -Volgorde 21 `
+                    -Toelichting "Windows houdt bij wanneer de firmware de processor afremt, bijvoorbeeld door hitte of een zwakke lader. De afgelopen 30 dagen: $($af.Aantal) keer, op $($af.Dagen) dag(en). Een enkele keer is normaal (bijvoorbeeld op de accu); pas als het op meerdere dagen gebeurt, is er iets aan de hand."
+            }
+            Write-Log ("Afremmen processor (30 dagen): {0} keer op {1} dag(en)" -f $af.Aantal, $af.Dagen)
+        }
+    } catch { Write-Log "Afremmen: $($_.Exception.Message)" }
+
     # --- 3. Accu (alleen bij een laptop)
     if ($accu) {
         $ontwerp = $null; $vol = $null; $cycli = $null
@@ -2570,6 +2693,7 @@ function Invoke-Analyse {
                 $regels += $(if ($verschil -ge 3) { "Verloop: op $($rap.Oud.Datum) nog $($rap.Oud.Pct)%, nu $pctOver% (in die tijd $verschil procentpunt gezakt)" } else { "Verloop: op $($rap.Oud.Datum) $($rap.Oud.Pct)%, nu $pctOver%: nauwelijks veranderd" })
             }
             if ($rap.Aantal -gt 1) { $regels += "Deze laptop heeft $($rap.Aantal) accu's; BitFit toont de eerste." }
+            try { if ($rap.Datum) { $regels += ("Rapport van {0:dd-MM-yyyy}; BitFit maakt het eens per week opnieuw." -f [datetime]::Parse([string]$rap.Datum, [Globalization.CultureInfo]::InvariantCulture)) } } catch { }
             if ($regels.Count) { $rapTekst = "`r`n`r`nUit het accurapport van Windows:`r`n- " + ($regels -join "`r`n- ") }
         }
         if ($leeg) {
@@ -2835,7 +2959,7 @@ function Invoke-Herstel {
 $script:rsVW = $null
 $script:vwTaak = $null
 $script:blokVoorwerk = {
-    $downloads = $args[0]; $sid = $args[1]; $isAdmin = $args[2]
+    $downloads = $args[0]; $sid = $args[1]; $isAdmin = $args[2]; $accuOverslaan = [bool]$args[3]
     $grens = (Get-Date).AddDays(-1)
     $r = @{ DownloadsPad = $downloads }
     $a = @{ Wlan = ''; WlanNu = ''; Eth = @(); Usb = @(); Bt = @(); Gpu = @(); FwUit = @(); FwDerden = @() }
@@ -2862,7 +2986,8 @@ $script:blokVoorwerk = {
     # Accurapport van Windows (powercfg) uitlezen: betrouwbaarder dan de losse WMI-waarden,
     # met typenummer, laadcycli en het verloop van de capaciteit.
     $r.Accu = $null
-    try {
+    # Het accurapport kost een paar seconden; BitFit maakt het eens per week (de uitslag wordt bewaard)
+    if (-not $accuOverslaan) { try {
         $mobiel = ([int](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PCSystemType -eq 2) -or
             (@(@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes) | Where-Object { [int]$_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 }).Count -gt 0)
         if ($mobiel -and @(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) {
@@ -2897,11 +3022,12 @@ $script:blokVoorwerk = {
                         Cycli     = & $getal (Get-Veld $b 'CycleCount')
                         Oud       = $oud
                         Aantal    = $bat.Count
+                        Datum     = (Get-Date).ToString('s')
                     }
                 }
             }
         }
-    } catch { }
+    } catch { } }
     $r.TempGebruiker = Get-MapGrootte ([IO.Path]::GetTempPath()) -OuderDan $grens
     $r.TempWindows = $(if ($isAdmin) { Get-MapGrootte (Join-Path $env:windir 'Temp') -OuderDan $grens } else { [double]0 })
     $schijven = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 0 })
@@ -2930,7 +3056,15 @@ function Start-VersnelVoorwerk {
     if (-not $script:rsVW) { $script:rsVW = New-Werkruimte }
     $code = "function Update-Scherm { }`n" + (Get-FunctieCode @('Get-MapGrootte')) + "`n" + $script:blokVoorwerk.ToString()
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $script:vwTaak = Start-InWerkruimte $script:rsVW ([scriptblock]::Create($code)) @((Get-DownloadsMap), $sid, $script:isAdmin)
+    $script:vwTaak = Start-InWerkruimte $script:rsVW ([scriptblock]::Create($code)) @((Get-DownloadsMap), $sid, $script:isAdmin, (Test-AccuCacheVers))
+}
+
+# Accurapport: de bewaarde uitslag is een week geldig
+function Test-AccuCacheVers {
+    try {
+        $d = [string]$script:instellingen['AccuDatum']
+        return [bool]($script:instellingen['AccuCache'] -and $d -and [datetime]::Parse($d, [Globalization.CultureInfo]::InvariantCulture) -gt (Get-Date).AddDays(-7))
+    } catch { return $false }
 }
 
 function Get-VersnelVoorwerk {
@@ -2938,7 +3072,15 @@ function Get-VersnelVoorwerk {
     while (-not $script:vwTaak.Handle.IsCompleted) { Wait-Even 0.2 }
     $r = Receive-Werkruimte $script:vwTaak
     $script:vwTaak = $null
-    if ($r.Uit.Count -and $r.Uit[0]) { return $r.Uit[0] }
+    if ($r.Uit.Count -and $r.Uit[0]) {
+        $uit = $r.Uit[0]
+        if ($uit.Accu) {
+            $script:instellingen['AccuCache'] = $uit.Accu; $script:instellingen['AccuDatum'] = (Get-Date).ToString('s'); Save-Instellingen
+        } elseif (Test-AccuCacheVers) {
+            $uit.Accu = $script:instellingen['AccuCache']
+        }
+        return $uit
+    }
     Write-Log "Opslag meten: $($r.Fout)"
     return [pscustomobject]@{ DownloadsPad = (Get-DownloadsMap); TempGebruiker = 0; TempWindows = 0; PrullenPaden = @(); Prullenbak = 0; WuDownload = 0; DoCache = 0; Groot = @(); Downloads = 0; Apparaten = $null; Accu = $null }
 }
@@ -5534,7 +5676,7 @@ New-ModulePaneel $script:modVersnellen @(
 # --- 4. Hardware upgraden (alleen advies: geen vinkjes, niets uit te voeren)
 New-ModulePaneel $script:modHardware @(
     (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' }),
-    (New-Knop 'Hardware-info vernieuwen' { Invoke-Veilig { Start-Info -Vers } })
+    (New-Knop 'Hardware-info vernieuwen' { Invoke-Veilig { $script:instellingen['AccuDatum'] = $null; Save-Instellingen; Start-Info -Vers } })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
 $script:modHardware.Lv.CheckBoxes = $false
 # Klik op de kolomkop Snelheidswinst: sorteren op winst (nogmaals klikken = omdraaien). Klik op Wat: standaardvolgorde.
