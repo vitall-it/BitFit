@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.73 (16-12-2026) - VitAll IT
+    BitFit 0.74 (16-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -22,8 +22,8 @@ param(
 $ErrorActionPreference = 'Continue'
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.45'
-$script:versieNaam = '0.73'
+$script:versie = '2.46'
+$script:versieNaam = '0.74'
 $script:versieDatum = '16-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -475,7 +475,7 @@ function Hide-AdviesVinkjes($Module) {
     } finally { $script:programmatisch = $false }
 }
 
-# Het uitlegveld groeit mee met de tekst, zodat je niet hoeft te scrollen
+# Het uitlegveld heeft een vaste hoogte; lange uitleg krijgt een schuifbalk
 function Set-DetailsHoogte($Module) {
     $det = $Module.DetPaneel
     if (-not $det -or -not $Module.Paneel) { return }
@@ -489,10 +489,10 @@ function Set-DetailsHoogte($Module) {
     $vlag = [System.Windows.Forms.TextFormatFlags]'WordBreak, TextBoxControl'
     $maat = [System.Windows.Forms.TextRenderer]::MeasureText([string]$Module.DetTekst.Text, $Module.DetTekst.Font, (New-Object System.Drawing.Size($breed, 100000)), $vlag)
     $nodig = $maat.Height + $Module.DetTitel.Height + $det.Padding.Vertical + [int]($Module.DetTekst.Font.Height * 1.2)
-    $max = [int]($Module.Paneel.ClientSize.Height * 0.6)
-    $min = [int]($Module.DetTekst.Font.Height * 4)
-    $det.Height = [Math]::Max($min, [Math]::Min($max, $nodig))
-    $Module.DetTekst.ScrollBars = $(if ($nodig -gt $max) { 'Vertical' } else { 'None' })
+    # Vaste hoogte, zodat de lijst erboven niet verspringt; past de uitleg niet, dan komt er een schuifbalk
+    $vast = [Math]::Max([int]($Module.DetTekst.Font.Height * 8), [int]($Module.Paneel.ClientSize.Height * 0.4))
+    if ($det.Height -ne $vast) { $det.Height = $vast }
+    $Module.DetTekst.ScrollBars = $(if ($nodig -gt $vast) { 'Vertical' } else { 'None' })
 }
 
 # Regels die met ⚠ beginnen rood en vet maken (alleen in een RichTextBox)
@@ -569,7 +569,7 @@ function Get-ZijStatus($Module) {
     if (-not $Module.Gescand) { return $(if ($Module.Sleutel -in 'versnellen', 'hardware') { 'Klik om te bekijken' } else { 'Nog niet bekeken' }) }
     if ($Module.Sleutel -eq 'hardware') {
         $n = Get-UpgradeAantal
-        return $(if ($n -eq 1) { '1 upgrade-advies' } elseif ($n) { "$n upgrade-adviezen" } else { 'geen upgrade nodig' })
+        return $(if ($n -eq 1) { '1 advies' } elseif ($n) { "$n adviezen" } else { 'geen upgrade nodig' })
     }
     $gedaan = @($Module.Taken | Where-Object { $_.Status -eq 'Gedaan' }).Count
     $tekst = '{0} aangevinkt' -f $Module.Aantal
@@ -1318,18 +1318,18 @@ $script:modVersnellen.Sorteer = {
     $taken | Sort-Object @{ Expression = { [int]$_.Data.Volgorde } }, @{ Expression = { -not $_.KanUitvoeren } }, @{ Expression = { $rang[$_.Data.Impact] } }, @{ Expression = { $_.Titel } }
 }
 
-# ================================================================== onderdeel 4: Hardware upgraden
+# ================================================================== onderdeel 4: Hardware versnellen
 # Aantal adviezen dat iets oplevert (zonder de conclusie en zonder regels die alleen 'in orde' melden)
 function Get-UpgradeAantal {
     return @($script:modHardware.Taken | Where-Object { $_.Data.Impact -ne 'Geen' -and $_.Data.Volgorde -ne 1 }).Count
 }
 # Alleen advies. De gegevens komen uit dezelfde analyse als Windows versnellen.
-$script:modHardware = New-Module 'hardware' 'Hardware upgraden' 4 `
-    'Welke upgrade maakt deze pc merkbaar sneller, en wat kost dat? Alleen advies: BitFit koopt of verandert hier niets.' `
+$script:modHardware = New-Module 'hardware' 'Hardware versnellen' 4 `
+    'Wat maakt deze pc merkbaar sneller: gratis instellingen, onderhoud of een upgrade, en wat kost dat? Alleen advies: BitFit koopt of verandert hier niets.' `
     @('Wat', 'Snelheidswinst', 'Kosten-baten', 'Kosten', 'Status', 'Tijd') `
     @(430, 100, 230, 140, 0, 0)
 $script:modHardware.Groepen = @(, @('Hardware', 'Onderdelen van deze pc, van belangrijk naar minder belangrijk'))
-$script:modHardware.Snelkoppeling = 'Hardware upgraden'
+$script:modHardware.Snelkoppeling = 'Hardware versnellen'
 $script:modHardware.Legenda = "Alleen advies: dit doe je zelf (of laat je doen). BitFit koopt of verandert niets.`r`n`r`n" +
     "Snelheidswinst: hoeveel sneller de pc er merkbaar van wordt (Hoog, Middel, Klein of Geen). Klik op de kolomkop om hierop te sorteren; klik op Wat voor de gewone volgorde.`r`n" +
     "Kosten-baten: of het geld en moeite waard is. Prijzen zijn een indicatie (december 2026).`r`n" +
@@ -1738,7 +1738,7 @@ $script:openOpslagMeten = {
         if ($M.InfoLabel) { $M.InfoLabel.Text = $M.Info }
     } catch {
         Write-Log "Na het meten de lijst bijwerken: $($_.Exception.Message) $($_.ScriptStackTrace)"
-        Show-Melding ("Gemeten:`r`n`r`n{0}`r`n`r`nDe uitslag is bewaard en staat bij Meer opslag zodra je Hardware upgraden opnieuw bekijkt." -f ($regels -join "`r`n"))
+        Show-Melding ("Gemeten:`r`n`r`n{0}`r`n`r`nDe uitslag is bewaard en staat bij Meer opslag zodra je Hardware versnellen opnieuw bekijkt." -f ($regels -join "`r`n"))
     }
 }
 
@@ -1799,10 +1799,14 @@ function Get-GeheugenAdvies($Modules, [bool]$Laptop, [double]$RamGB) {
     $mhz = [int](@($mods | ForEach-Object { [int]$_.Speed }) | Measure-Object -Maximum).Maximum
     $volt = [int](@($mods | ForEach-Object { [int]$_.ConfiguredVoltage }) | Measure-Object -Maximum).Maximum
     if ($type -eq 'DDR3' -and $volt -gt 0 -and $volt -le 1350) { $type = 'DDR3L' }
+    # Typenummer van een losse geheugenchip (vastgesoldeerd) tegenover dat van een losse reep (SO-DIMM)
+    $chipPn = '^(K4[A-Z0-9]|MT4[01]|MT5[0-9]|MT6[0-9]|H5[ACT]|H9[A-Z]|H58|NT5|NT6|CXDB|K3[A-Z])'
+    $reepPn = '^(M47[0-9]|M4[0-9]{2}|HMA|HMAA|HMCG|HMT|CT\d+G\d+SF|KVR\d+S|KF\d+S|KCP\d+S|MTA\d+ATF|CB\d+GS|RMSA|ACR\d+|TEAM|TED\d|F4-\d+C\d+S|F5-\d+S|AD4S|SPECTEK|SP\d+GBSF)'
     $isVast = {
         param($m)
+        $pn = ([string]$m.PartNumber).Trim()
         ($type -like 'LPDDR*') -or ("$($m.DeviceLocator) $($m.BankLabel)" -match 'On ?board|Soldered|Onboard|BGA') -or
-        ($Laptop -and [int]$m.FormFactor -notin 8, 12, 0)
+        ($Laptop -and [int]$m.FormFactor -notin 8, 12, 0) -or ($pn -match $chipPn)
     }
     $vast = @($mods | Where-Object { & $isVast $_ })
     $los  = @($mods | Where-Object { -not (& $isVast $_) })
@@ -1826,6 +1830,14 @@ function Get-GeheugenAdvies($Modules, [bool]$Laptop, [double]$RamGB) {
     $nu = "Nu: " + ($groottes -join ' + ') + " $naam" + $(if ($vast.Count -eq $mods.Count -and $mods.Count) { ', vastgesoldeerd op het moederbord' } elseif ($vast.Count) { " ($($vast.Count) vastgesoldeerd)" } else { '' }) + '.'
     $past = $(if ($los.Count -eq 0 -and $vrij -eq 0) { 'Er zijn geen geheugensloten.' } else { "Sloten: $sloten, waarvan $vrij vrij." + $(if ($maxGB -gt 0) { " Er past maximaal $maxGB GB in, volgens de BIOS (de fabrikant noemt soms minder)." } else { '' }) })
     $r = [ordered]@{ Type = $type; Naam = $naam; Sloten = $sloten; Vrij = $vrij; MaxGB = $maxGB; Kan = $true; Koop = ''; Totaal = 0; Tekst = "$nu`r`n$past" }
+    # Laptop: alleen 'uit te breiden' zeggen als een typenummer echt bij een losse reep hoort.
+    # Veel dunne laptops melden vastgesoldeerd geheugen als SO-DIMM; dan weet BitFit het niet zeker.
+    if ($Laptop -and $los.Count -and -not @($los | Where-Object { ([string]$_.PartNumber).Trim() -match $reepPn }).Count) {
+        $r.Kan = $null
+        $pnLijst = @($los | ForEach-Object { ([string]$_.PartNumber).Trim() } | Where-Object { $_ } | Select-Object -Unique)
+        $r.Tekst = "$nu`r`nOf het geheugen van deze laptop uit te breiden is, kan BitFit niet met zekerheid zien: veel dunne laptops hebben het geheugen vastgesoldeerd, ook als Windows het als losse reep meldt. Typenummer van het geheugen: $(if ($pnLijst.Count) { $pnLijst -join ', ' } else { 'onbekend' }). Controleer het bij de fabrikant of met de geheugenadviseur van Crucial."
+        return [pscustomobject]$r
+    }
     if (-not $type) {
         $r.Kan = $null
         $r.Tekst += "`r`nHet geheugentype kon BitFit niet lezen. Zoek het typenummer op bij de fabrikant of in de geheugenadviseur van Crucial."
@@ -1979,7 +1991,7 @@ function Set-HwConclusie {
     Add-Suggestie -Categorie 'Hardware' -Titel 'Conclusie: welke upgrade loont?' -Impact $beste.Impact -Kosten '' -Verdict '' -Volgorde 1 `
         -Toelichting ("{0}`r`n`r`n{1}`r`n`r`nSnelheidswinst: Hoog = duidelijk sneller in dagelijks gebruik, Middel = merkbaar bij zwaarder gebruik, Klein = nauwelijks, Geen = niet.`r`nKlik op een regel voor de uitleg en de kosten." -f $zin, ($regels -join "`r`n"))
     $nUp = Get-UpgradeAantal
-    $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 upgrade-advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
+    $script:modHardware.Info = '{0}   |   {1}' -f $(if ($merkModel) { $merkModel } else { $env:COMPUTERNAME }), $(if ($nUp -eq 1) { '1 advies' } elseif ($nUp) { "$nUp upgrade-adviezen" } else { 'geen upgrade nodig' })
 }
 
 # --- Verborgen remmen die niets kosten om op te lossen
@@ -2034,6 +2046,77 @@ function Get-Afremmen {
     }
     $dagen = @($ev | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
     [pscustomobject]@{ Ok = $true; Aantal = $ev.Count; Dagen = $dagen; Laatst = $(if ($ev.Count) { $ev[0].TimeCreated } else { $null }) }
+}
+
+# Overklokken van de processor: kan het, en wat levert het ongeveer op?
+function Get-OverklokCpu([string]$Naam, [bool]$Laptop, [string]$Bord) {
+    $n = $Naam.Trim()
+    $r = [ordered]@{ Kort = 'niet mogelijk'; Winst = $false; Tekst = '' }
+    if ($Laptop -or $n -match '\d{4,5}(U|H|HS|HX|P|Y|M)\b|Mobile') {
+        $r.Tekst = 'Bij een laptop-processor kan dat niet: de fabrikant legt snelheid, stroom en koeling vast. Meer snelheid haal je hier uit koeling (stof weg, goede ondergrond) en de energiestand van Windows.'
+    } elseif ($n -match '5[0-9]00X3D') {
+        $r.Tekst = "AMD heeft overklokken bij deze processor uitgezet, ook de automatische variant (PBO). Dat komt door de extra cache (3D V-Cache) die niet tegen hogere spanning kan. Er is dus niets te winnen; deze processor is al een van de snelste voor spellen op dit platform. Snelheid haal je hier uit het geheugen (XMP/EXPO aan) en goede koeling."
+    } elseif ($n -match 'Ryzen.*X3D') {
+        $r.Kort = 'ca. 2-3% (PBO)'; $r.Winst = $true
+        $r.Tekst = "Kan met PBO (Precision Boost Overdrive) en Curve Optimizer in de BIOS of in AMD Ryzen Master. Bij X3D-processors levert dat in spellen weinig op: ongeveer 2 à 3%. De processor wordt er warmer van; zorg voor goede koeling. Overklokken valt buiten de garantie van AMD."
+    } elseif ($n -match 'Ryzen') {
+        $r.Kort = 'ca. 2-10% (PBO)'; $r.Winst = $true
+        $r.Tekst = "Kan met PBO (Precision Boost Overdrive), in de BIOS of met AMD Ryzen Master. Bij zwaar rekenwerk dat alle kernen gebruikt (video, 3D) levert het tot ongeveer 10% op; bij gewoon werk en de meeste spellen maar een paar procent. De processor wordt warmer en verbruikt meer stroom; goede koeling is nodig. Overklokken valt buiten de garantie van AMD."
+    } elseif ($n -match 'Intel.*\d{4,5}K[FS]?\b') {
+        if ($Bord -match '\bZ\d{2,3}') {
+            $r.Kort = 'ca. 5-10% (indicatie)'; $r.Winst = $true
+            $r.Tekst = "Deze Intel-processor (K) en het moederbord ($Bord) laten overklokken toe, in de BIOS of met Intel Extreme Tuning Utility. Reken op ongeveer 5 à 10%, afhankelijk van de koeling; dit getal is een indicatie, BitFit heeft het niet gemeten. De processor wordt warmer en verbruikt meer stroom. Overklokken valt buiten de garantie van Intel."
+        } else {
+            $r.Tekst = "De processor (K) kan het, maar overklokken vraagt een moederbord met een Z-chipset. $(if ($Bord) { "Dit moederbord ($Bord) heeft dat niet." } else { 'Dat kon BitFit niet vaststellen.' })"
+        }
+    } elseif ($n -match 'Intel') {
+        $r.Tekst = 'Deze Intel-processor is vergrendeld: overklokken kan alleen bij K-modellen. Snelheid haal je hier uit het geheugen, koeling en de energiestand van Windows.'
+    } else {
+        $r.Kort = 'onbekend'
+        $r.Tekst = 'Voor deze processor weet BitFit niet of overklokken kan. Kijk op de website van de fabrikant.'
+    }
+    return [pscustomobject]$r
+}
+
+# Videokaart: driver (versie en leeftijd) en wat overklokken ongeveer oplevert
+function Get-GpuInfo([bool]$Laptop) {
+    $kaarten = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { [string]$_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Mirror|Meta|DisplayLink' })
+    if (-not $kaarten.Count) { return $null }
+    $los = @($kaarten | Where-Object { [string]$_.Name -match 'NVIDIA|GeForce|Quadro|Radeon RX|Radeon Pro|Arc A|Arc B' })
+    $k = $(if ($los.Count) { $los[0] } else { $kaarten[0] })
+    $naam = ([string]$k.Name).Trim()
+    $merk = $(if ($naam -match 'NVIDIA|GeForce|Quadro') { 'NVIDIA' } elseif ($naam -match 'Radeon|AMD') { 'AMD' } elseif ($naam -match 'Intel|Arc') { 'Intel' } else { '' })
+    $datum = $null; try { $datum = [datetime]$k.DriverDate } catch { }
+    $maanden = $(if ($datum) { [int][Math]::Floor(((Get-Date) - $datum).TotalDays / 30.4) } else { -1 })
+    $versie = [string]$k.DriverVersion
+    # NVIDIA: 32.0.15.6094 is driver 560.94
+    if ($merk -eq 'NVIDIA' -and $versie -match '(\d+)\.(\d+)$') { $cijfers = ($Matches[1] + $Matches[2]); if ($cijfers.Length -ge 5) { $c = $cijfers.Substring($cijfers.Length - 5); $versie = "$($c.Substring(0,3)).$($c.Substring(3)) ($versie)" } }
+    $oud = ($maanden -ge 6)
+    $r = [ordered]@{ Kort = ''; Tekst = ''; DriverOud = $oud; DriverMaanden = $maanden; Winst = $false; Url = ''; UrlTekst = '' }
+    $drv = $(if ($maanden -ge 0) { "driver $(if ($maanden -lt 1) { 'van deze maand' } elseif ($maanden -eq 1) { '1 maand oud' } else { "$maanden maanden oud" })" } else { 'driverdatum onbekend' })
+    $tekst = @("Videokaart: $naam$(if ($los.Count -and $kaarten.Count -gt 1) { " (plus ingebouwde graphics)" })." , ("Driver: versie {0}{1}." -f $versie, $(if ($datum) { (", van {0:dd-MM-yyyy}" -f $datum) } else { '' })))
+    if ($oud) {
+        $tekst += $(switch ($merk) {
+            'NVIDIA' { 'De driver is ouder dan een half jaar. Nieuwe drivers maken spellen vaak sneller en lossen fouten op. Werk bij met de NVIDIA-app (of via nvidia.com); Windows Update levert meestal een oudere versie.' }
+            'AMD'    { 'De driver is ouder dan een half jaar. Nieuwe drivers maken spellen vaak sneller en lossen fouten op. Werk bij met AMD Software: Adrenalin Edition (of via amd.com).' }
+            default  { 'De driver is ouder dan een half jaar. Kijk bij de fabrikant van de pc of videokaart, of in Windows Update > Optionele updates, of er een nieuwere is.' }
+        })
+        $r.Url = $(switch ($merk) { 'NVIDIA' { 'https://www.nvidia.com/nl-nl/drivers/' } 'AMD' { 'https://www.amd.com/nl/support/download/drivers.html' } 'Intel' { 'https://www.intel.com/content/www/us/en/download-center/home.html' } default { 'ms-settings:windowsupdate-optionalupdates' } })
+        $r.UrlTekst = 'Nieuwe driver zoeken'
+    } else { $tekst += 'De driver is recent genoeg.' }
+    if (-not $los.Count) {
+        $oc = 'niet zinvol'
+        $tekst += 'Overklokken: bij ingebouwde graphics niet zinvol. Wat wel helpt: geheugen in dual channel en op volle snelheid, want de videochip gebruikt het werkgeheugen.'
+    } elseif ($Laptop) {
+        $oc = 'afgeraden'
+        $tekst += 'Overklokken: bij een laptop afgeraden; de koeling is daar niet op berekend en de winst is klein.'
+    } else {
+        $oc = 'ca. 5-10% in spellen'; $r.Winst = $true
+        $tekst += ("Overklokken: levert bij een losse videokaart in spellen meestal 5 à 10% meer beelden per seconde op. {0} Het kost meer stroom en warmte, en elke kaart haalt een ander resultaat. BitFit installeert daar niets voor (het vraagt extra software) en verandert niets." -f $(switch ($merk) { 'NVIDIA' { 'Het eenvoudigst met de automatische afstelling in de NVIDIA-app (Prestaties); handmatig kan met MSI Afterburner.' } 'AMD' { 'Het eenvoudigst met de afstelling in AMD Software: Adrenalin Edition (Prestaties > Afstemmen).' } default { '' } }))
+    }
+    $r.Kort = "$drv · overklokken: $oc"
+    $r.Tekst = $tekst -join "`r`n`r`n"
+    return [pscustomobject]$r
 }
 
 # ================================================================== analyse
@@ -2535,6 +2618,7 @@ function Invoke-Analyse {
         $gVerdict = $gVerdict -replace ', als uitbreiden kan', ''
     }
     $gVideo = $(if ($isLaptopPc) { "$(Get-KortMerk ([string]$cs.Manufacturer)) $((([string]$cs.Model).Trim()) -replace '_.*$', '') RAM upgrade" } else { "how to install $($ga.Type) RAM desktop" })
+    if ($ga.Kan -eq $null -and $isLaptopPc) { $gImpact = 'Geen'; $gVerdict = 'Eerst nagaan'; $gKosten = '' }
     $gTitel = $(if ($ga.Totaal) { "Meer geheugen (nu {0} GB, kan naar {1} GB)" -f $ramGB, $ga.Totaal } else { "Meer geheugen (nu {0} GB)" -f $ramGB })
     $gKosten2 = $(if ($gKosten) { "`r`n`r`nKosten: geheugen (DDR4 en DDR5) is sinds 2025 fors duurder geworden. Reken voor 8 tot 16 GB op enkele tientallen tot ruim honderd euro, plus eventueel montage. $prijsNoot" } else { '' })
     $gToel = "{0} {1}`r`n`r`nWat je merkt: meer tabbladen en programma's tegelijk open zonder dat de pc gaat haperen. Een enkel programma wordt er niet sneller van.`r`n`r`n{2}{3}" -f $gWaarom, $druk, $kanGeheugen, $gKosten2
@@ -2608,59 +2692,92 @@ function Invoke-Analyse {
     Add-Suggestie -Categorie 'Hardware' -Titel $hTitel -Impact $hImpact -Kosten $hKosten -Verdict $hVerdict -Volgorde 51 -TitelRood:($slecht.Count -gt 0) `
         -Toelichting ("{0}`r`n`r`nWat de schijf zelf bijhoudt (SMART):`r`n{1}`r`n`r`nSlijtage is bij een SSD het deel van de verwachte levensduur dat op is; niet elke schijf geeft dit door. De gemeten snelheid staat bij Meer opslag." -f $hTekst, ($schijfRegels -join "`r`n"))
 
-    # --- Verborgen remmen: geheugensnelheid, dual channel en afremmen van de processor
+    # --- Per onderdeel één subregel: processor (afremmen, overklokken), geheugen (snelheid, kanalen), videokaart (driver, overklokken)
+    $rang = @{ 'Hoog' = 3; 'Middel' = 2; 'Klein' = 1; 'Geen' = 0 }
+    # Processor
+    try {
+        $af = Get-Afremmen
+        $oc = Get-OverklokCpu ([string]$cpu.Name) $isLaptopPc $(if ($bord) { [string]$bord.Product } else { '' })
+        $delen = @(); $tekst = @(); $imp = 'Geen'; $rood = $false
+        if ($af.Ok -and $af.Dagen -ge 3) {
+            $imp = $(if ($af.Dagen -ge 7) { 'Middel' } else { 'Klein' }); $rood = $true
+            $delen += "afgeremd op $($af.Dagen) dagen"
+            $tekst += ("Afremmen: Windows meldde de afgelopen 30 dagen {0} keer, op {1} verschillende dagen, dat de firmware de processor langzamer liet lopen (laatste keer {2:dd-MM-yyyy HH:mm}). Dat gebeurt als de processor te warm wordt of te weinig stroom krijgt; je merkt het doordat de pc na een paar minuten zwaar werk ineens trager wordt.`r`nOorzaken, van gratis naar duurder:`r`n- {3}`r`n- Ventilatoren en roosters vol stof: schoonblazen met perslucht (pc uit).`r`n- De pc staat op een zachte ondergrond of tegen een muur.`r`n- Een BIOS-update (zie de regel Moederbord).`r`n- Oude koelpasta: laten vervangen bij een pc ouder dan vijf jaar." -f $af.Aantal, $af.Dagen, $af.Laatst, $(if ($isLaptopPc) { 'Een lader met te weinig vermogen (gebruik de originele lader), of werken op de accu met de energiestand op zuinig.' } else { 'De energiestand van Windows op zuinig (zie Windows versnellen).' }))
+            $advies += @{ Naam = 'Afremmen verhelpen (stof, lader, ventilatie)'; Impact = $imp; Verdict = 'Gratis of goedkoop'; Gratis = $true }
+        } elseif ($af.Ok) {
+            $delen += 'niet afgeremd'
+            $tekst += "Afremmen: de afgelopen 30 dagen $($af.Aantal) keer, op $($af.Dagen) dag(en). Windows houdt bij wanneer de firmware de processor afremt door hitte of een zwakke lader; een enkele keer is normaal (bijvoorbeeld op de accu)."
+        }
+        $delen += "overklokken: $($oc.Kort)"
+        $tekst += "Overklokken: $($oc.Tekst)"
+        Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Processor: {0}" -f ($delen -join ' · ')) -Impact $imp -Kosten $(if ($rood) { 'gratis of goedkoop' } else { '' }) `
+            -Verdict $(if ($rood) { 'Oorzaak wegnemen' } elseif ($oc.Winst) { 'Kan, met risico' } else { 'In orde' }) -Volgorde 21 -TitelRood:$rood `
+            -Toelichting ($tekst -join "`r`n`r`n")
+        Write-Log ("Processor: afremmen {0} keer op {1} dag(en); overklokken: {2}" -f $af.Aantal, $af.Dagen, $oc.Kort)
+    } catch { Write-Log "Processor-subregel: $($_.Exception.Message)" }
+
+    # Geheugen
     try {
         $rem = Get-GeheugenRemmen $modules $isLaptopPc $ga.Type
+        $delen = @(); $tekst = @(); $imp = 'Geen'; $rood = $false; $video = ''; $nietIdeaal = $false
         if ($rem.Snel) {
-            $s = $rem.Snel
-            if ($s.Traag -and -not $isLaptopPc) {
-                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Geheugen draait op {0} van {1} MHz" -f $s.Nu, $s.Nominaal) -Impact 'Middel' -Kosten 'gratis' -Verdict 'XMP/EXPO aanzetten' -Volgorde 41 -TitelRood `
-                    -Toelichting ("Het geheugen kan volgens {0} {1} MHz aan, maar draait nu op {2} MHz. Bij losse pc's staat de snelle stand (XMP bij Intel, EXPO of DOCP bij AMD) vaak uit; het geheugen loopt dan op een veilige, langzame standaard.`r`n`r`nWat je merkt: alles wat veel met geheugen werkt (spellen, foto's, de ingebouwde videochip) wordt merkbaar sneller, zonder iets te kopen.`r`n`r`nZo zet je het aan: start de pc opnieuw en druk tijdens het opstarten op Delete of F2 voor de BIOS. Zoek naar XMP, EXPO, DOCP of 'Memory profile', kies Profiel 1, sla op (meestal F10) en herstart. Start de pc daarna niet goed op, dan zet de BIOS het vanzelf terug of zet je het weer uit.`r`n`r`nBitFit verandert zelf niets aan de BIOS." -f $s.Bron, $s.Nominaal, $s.Nu) `
-                    -Openen $openInstelling -Data @{ Uri = (Get-YoutubeLink "enable XMP EXPO BIOS $(([string]$bord.Manufacturer).Trim())") } -OpenenTekst 'Uitlegvideo (YouTube)'
+            $sn = $rem.Snel
+            if ($sn.Traag -and -not $isLaptopPc) {
+                $imp = 'Middel'; $rood = $true
+                $delen += "$($sn.Nu) van $($sn.Nominaal) MHz"
+                $tekst += ("Snelheid: volgens {0} kan het geheugen {1} MHz aan, maar het draait op {2} MHz. Bij losse pc's staat de snelle stand (XMP bij Intel, EXPO of DOCP bij AMD) vaak uit; het geheugen loopt dan op een veilige, langzame standaard. Aanzetten is gratis en maakt spellen, foto's en de ingebouwde videochip merkbaar sneller.`r`nZo doe je het: herstart, druk tijdens het opstarten op Delete of F2 voor de BIOS, zoek XMP, EXPO, DOCP of 'Memory profile', kies Profiel 1, sla op (meestal F10). Start de pc daarna niet goed op, dan zet de BIOS het vanzelf terug." -f $sn.Bron, $sn.Nominaal, $sn.Nu)
+                $video = "enable XMP EXPO BIOS $(([string]$bord.Manufacturer).Trim())"
                 $advies += @{ Naam = 'Geheugen op volle snelheid (XMP/EXPO, gratis)'; Impact = 'Middel'; Verdict = 'Gratis'; Gratis = $true }
             } else {
-                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Geheugensnelheid: {0} MHz (in orde)" -f $s.Nu) -Impact 'Geen' -Kosten '' -Verdict 'In orde' -Volgorde 41 `
-                    -Toelichting $(if ($s.Traag) { "Het geheugen draait op $($s.Nu) MHz; volgens $($s.Bron) kan het $($s.Nominaal) MHz. Bij laptops bepaalt de fabrikant de snelheid en is dat niet aan te passen." } else { "Het geheugen draait op de snelheid die op de repen staat ($($s.Nu) MHz)." })
+                $delen += "$($sn.Nu) MHz"
+                $tekst += $(if ($sn.Traag) { "Snelheid: $($sn.Nu) MHz; volgens $($sn.Bron) kan het $($sn.Nominaal) MHz. Bij laptops bepaalt de fabrikant de snelheid; dat is niet aan te passen." } else { "Snelheid: het geheugen draait op de snelheid die op de repen staat ($($sn.Nu) MHz)." })
             }
         }
         if ($rem.Kanaal) {
             $k = $rem.Kanaal
-            if ($k.Stand -eq 'enkel' -or $k.Stand -eq 'verkeerd') {
-                # Zonder losse videokaart gebruikt de videochip het werkgeheugen: dan scheelt dual channel veel
-                $losseGpu = @(@($vw.Apparaten.Gpu) | Where-Object { [string]$_ -match 'NVIDIA|Radeon RX|Radeon Pro|Arc A|Arc B' }).Count
-                $kImpact = $(if (-not $losseGpu) { 'Middel' } else { 'Klein' })
-                $kOplos = $(if ($k.Stand -eq 'verkeerd') {
-                    "Oplossing (gratis): zet de repen in de sloten die de handleiding van het moederbord voor twee repen aangeeft (meestal A2 en B2, het tweede en vierde slot vanaf de processor)."
-                } elseif ($ga.Kan -eq $false -or $ga.Vrij -eq 0) {
-                    "Er is geen vrij slot; een tweede reep erbij kan hier niet. Bij vervanging van het geheugen: kies twee repen in plaats van één."
-                } else {
-                    "Oplossing: zet een tweede, gelijke reep in het vrije slot ($($ga.Naam)). Dat geeft meer geheugen én dual channel."
-                })
-                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($k.Stand -eq 'verkeerd') { '    ↳ Geheugen in single channel (repen in verkeerde sloten)' } else { '    ↳ Geheugen in single channel (één reep)' }) -Impact $kImpact -Kosten $(if ($k.Stand -eq 'verkeerd') { 'gratis' } else { 'prijs van één reep' }) `
-                    -Verdict $(if ($k.Stand -eq 'verkeerd') { 'Repen verplaatsen' } else { 'Tweede reep' }) -Volgorde 42 -TitelRood `
-                    -Toelichting ("{0} Het geheugen is dan half zo snel bereikbaar als met twee repen in dual channel.`r`n`r`nWat je merkt: vooral bij een ingebouwde videochip (spellen, video) en bij zware programma's. Kantoorwerk merkt het minder.`r`n`r`n{1}" -f $k.Uitleg, $kOplos)
-                $advies += @{ Naam = $(if ($k.Stand -eq 'verkeerd') { 'Geheugen in dual channel zetten (gratis)' } else { 'Tweede geheugenreep voor dual channel' }); Impact = $kImpact; Verdict = $(if ($k.Stand -eq 'verkeerd') { 'Gratis' } else { 'Goed' }); Gratis = ($k.Stand -eq 'verkeerd') }
+            if (($k.Stand -eq 'enkel' -or $k.Stand -eq 'verkeerd') -and -not ($isLaptopPc -and $ga.Kan -ne $true)) {
+                $losseGpu = @(@($vw.Apparaten.Gpu) | Where-Object { [string]$_ -match 'NVIDIA|GeForce|Radeon RX|Radeon Pro|Arc A|Arc B' }).Count
+                $kImp = $(if (-not $losseGpu) { 'Middel' } else { 'Klein' })
+                if ($rang[$kImp] -gt $rang[$imp]) { $imp = $kImp }
+                $rood = $true
+                $delen += 'single channel'
+                $oplos = $(if ($k.Stand -eq 'verkeerd') { 'Oplossing (gratis): zet de repen in de sloten die de handleiding van het moederbord voor twee repen aangeeft (meestal A2 en B2, het tweede en vierde slot vanaf de processor).' }
+                    elseif ($ga.Vrij -eq 0) { 'Er is geen vrij slot. Vervang je het geheugen, kies dan twee repen in plaats van één.' }
+                    else { "Oplossing: zet een tweede, gelijke reep in het vrije slot ($($ga.Naam)). Dat geeft meer geheugen én dual channel." })
+                $tekst += "Kanalen: $($k.Uitleg) Het geheugen is dan half zo snel bereikbaar als met twee repen in dual channel; vooral merkbaar met een ingebouwde videochip en bij zware programma's.`r`n$oplos"
+                $advies += @{ Naam = $(if ($k.Stand -eq 'verkeerd') { 'Geheugen in dual channel zetten (gratis)' } else { 'Tweede geheugenreep voor dual channel' }); Impact = $kImp; Verdict = $(if ($k.Stand -eq 'verkeerd') { 'Gratis' } else { 'Goed' }); Gratis = ($k.Stand -eq 'verkeerd') }
             } else {
-                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($k.Stand -eq 'dual') { '    ↳ Dual channel: in orde' } else { '    ↳ Dual channel: niet vast te stellen' }) -Impact 'Geen' -Kosten '' -Verdict $(if ($k.Stand -eq 'dual') { 'In orde' } else { '' }) -Volgorde 42 -Toelichting $k.Uitleg
+                $delen += $(switch ($k.Stand) { 'dual' { 'dual channel' } 'onbekend' { 'kanalen onbekend' } default { 'single channel' } })
+                if ($k.Stand -ne 'dual') { $nietIdeaal = $true }
+                $tekst += "Kanalen: $($k.Uitleg)" + $(if ($k.Stand -ne 'dual' -and $isLaptopPc) { ' Bij deze laptop is dat niet te veranderen.' } else { '' })
             }
         }
-        Write-Log ("Geheugenremmen: snelheid {0}; kanalen {1}" -f $(if ($rem.Snel) { "$($rem.Snel.Nu) van $($rem.Snel.Nominaal) MHz" } else { 'onbekend' }), $(if ($rem.Kanaal) { $rem.Kanaal.Stand } else { 'n.v.t.' }))
-    } catch { Write-Log "Geheugenremmen: $($_.Exception.Message)" }
+        if ($ga.Type -like 'LPDDR*') { $delen += 'vastgesoldeerd'; $tekst += "Het geheugen ($($ga.Type)) zit vastgesoldeerd en werkt altijd op de snelheid en in de kanalen die de fabrikant heeft gekozen." }
+        if ($delen.Count) {
+            $titel = '    ↳ Geheugen: ' + ($delen -join ' · ') + $(if (-not $rood -and -not $nietIdeaal) { ' (in orde)' } else { '' })
+            if ($video) {
+                Add-Suggestie -Categorie 'Hardware' -Titel $titel -Impact $imp -Kosten 'gratis' -Verdict 'XMP/EXPO aanzetten' -Volgorde 41 -TitelRood `
+                    -Toelichting (($tekst -join "`r`n`r`n") + "`r`n`r`nBitFit verandert zelf niets aan de BIOS.") -Openen $openInstelling -Data @{ Uri = (Get-YoutubeLink $video) } -OpenenTekst 'Uitlegvideo (YouTube)'
+            } else {
+                Add-Suggestie -Categorie 'Hardware' -Titel $titel -Impact $imp -Kosten '' -Verdict $(if ($rood) { 'Aanpassen' } elseif ($nietIdeaal) { 'Niet te veranderen' } else { 'In orde' }) -Volgorde 41 -TitelRood:$rood -Toelichting ($tekst -join "`r`n`r`n")
+            }
+        }
+        Write-Log ("Geheugen-subregel: {0}" -f ($delen -join ', '))
+    } catch { Write-Log "Geheugen-subregel: $($_.Exception.Message)" }
+
+    # Videokaart
     try {
-        $af = Get-Afremmen
-        if ($af.Ok) {
-            if ($af.Dagen -ge 3) {
-                $afImpact = $(if ($af.Dagen -ge 7) { 'Middel' } else { 'Klein' })
-                Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Processor afgeremd op {0} dagen (30 dagen)" -f $af.Dagen) -Impact $afImpact -Kosten 'gratis of goedkoop' -Verdict 'Oorzaak wegnemen' -Volgorde 21 -TitelRood `
-                    -Toelichting ("Windows meldde de afgelopen 30 dagen {0} keer, op {1} verschillende dagen, dat de firmware de processor langzamer liet lopen (laatste keer {2:dd-MM-yyyy HH:mm}). Dat gebeurt als de processor te warm wordt of te weinig stroom krijgt.`r`n`r`nWat je merkt: de pc wordt na een paar minuten zwaar werk ineens trager, en de ventilator blaast hard.`r`n`r`nMeest voorkomende oorzaken, van gratis naar duurder:`r`n- {3}`r`n- Ventilatoren en roosters vol stof: schoonblazen met perslucht (pc uit).`r`n- De pc staat op een zachte ondergrond of tegen een muur, zodat de lucht niet weg kan.`r`n- Een BIOS-update (zie de regel Moederbord).`r`n- Oude koelpasta: laten vervangen bij een pc ouder dan vijf jaar." -f $af.Aantal, $af.Dagen, $af.Laatst, $(if ($isLaptopPc) { 'Een lader met te weinig vermogen (gebruik de originele lader) of werken op de accu met de energiestand op zuinig.' } else { 'De energiestand van Windows op zuinig (zie Windows versnellen > Instellingen).' }))
-                $advies += @{ Naam = 'Afremmen verhelpen (stof, lader, ventilatie)'; Impact = $afImpact; Verdict = 'Gratis of goedkoop'; Gratis = $true }
-            } else {
-                Add-Suggestie -Categorie 'Hardware' -Titel $(if ($af.Aantal) { "    ↳ Afremmen: $($af.Aantal) keer, op $($af.Dagen) dag(en) (in orde)" } else { '    ↳ Afremmen door hitte of stroom: niet gezien' }) -Impact 'Geen' -Kosten '' -Verdict 'In orde' -Volgorde 21 `
-                    -Toelichting "Windows houdt bij wanneer de firmware de processor afremt, bijvoorbeeld door hitte of een zwakke lader. De afgelopen 30 dagen: $($af.Aantal) keer, op $($af.Dagen) dag(en). Een enkele keer is normaal (bijvoorbeeld op de accu); pas als het op meerdere dagen gebeurt, is er iets aan de hand."
-            }
-            Write-Log ("Afremmen processor (30 dagen): {0} keer op {1} dag(en)" -f $af.Aantal, $af.Dagen)
+        $gi = Get-GpuInfo $isLaptopPc
+        if ($gi) {
+            $imp = 'Geen'; $rood = $false
+            if ($gi.DriverOud) { $imp = 'Klein'; $rood = $gi.DriverMaanden -ge 12 }
+            Add-Suggestie -Categorie 'Hardware' -Titel ("    ↳ Videokaart: {0}" -f $gi.Kort) -Impact $imp -Kosten $(if ($gi.DriverOud) { 'gratis' } else { '' }) `
+                -Verdict $(if ($gi.DriverOud) { 'Driver bijwerken' } elseif ($gi.Winst) { 'Kan, met risico' } else { 'In orde' }) -Volgorde 31 -TitelRood:$rood -Toelichting $gi.Tekst `
+                -Openen $(if ($gi.Url) { $openInstelling } else { $null }) -Data $(if ($gi.Url) { @{ Uri = $gi.Url } } else { $null }) -OpenenTekst $gi.UrlTekst
+            if ($gi.DriverOud) { $advies += @{ Naam = 'Videodriver bijwerken (gratis)'; Impact = 'Klein'; Verdict = 'Gratis'; Gratis = $true } }
+            Write-Log ("Videokaart-subregel: {0}" -f $gi.Kort)
         }
-    } catch { Write-Log "Afremmen: $($_.Exception.Message)" }
+    } catch { Write-Log "Videokaart-subregel: $($_.Exception.Message)" }
 
     # --- 3. Accu (alleen bij een laptop)
     if ($accu) {
@@ -5236,7 +5353,7 @@ function Show-Herstelpunten {
     if (Show-Vraag $tekst) { Start-Process -FilePath "$env:windir\System32\rstrui.exe" }
 }
 
-# Pictogram voor Hardware upgraden: een chip met een pijl omhoog, zelf getekend
+# Pictogram voor Hardware versnellen: een chip met een pijl omhoog, zelf getekend
 function New-ChipPictogram([int]$Maat) {
     $b = New-Object System.Drawing.Bitmap($Maat, $Maat)
     $g = [System.Drawing.Graphics]::FromImage($b)
@@ -5267,7 +5384,7 @@ function New-ChipPictogram([int]$Maat) {
 }
 
 function Get-ModulePictogram([string]$Naam, [string]$Bron, [int]$Maat) {
-    if ($Naam -eq 'Hardware upgraden') { try { return (New-ChipPictogram $Maat) } catch { return $null } }
+    if ($Naam -eq 'Hardware versnellen') { try { return (New-ChipPictogram $Maat) } catch { return $null } }
     # 1. de oude snelkoppeling, als die er is (zoals op de laptop)
     foreach ($lnk in @((Join-Path $script:map "oude-snelkoppelingen\$Naam.lnk"), (Join-Path ([Environment]::GetFolderPath('Desktop')) "$Naam.lnk"))) {
         if (-not (Test-Path -LiteralPath $lnk)) { continue }
@@ -5299,7 +5416,7 @@ function Show-Module($Module) {
     if (-not $Module -or -not $Module.Paneel) { return }
     if ($script:actieveModule -eq $Module) { return }
     $script:actieveModule = $Module
-    # Windows versnellen en Hardware upgraden pas bekijken als je ze opent: dat houdt het opstarten snel
+    # Windows versnellen en Hardware versnellen pas bekijken als je ze opent: dat houdt het opstarten snel
     if ($Module.Sleutel -in 'versnellen', 'hardware' -and -not $Module.Gescand -and -not $Module.Scannen) {
         $script:versnelAuto = $true
         if ($Module.InfoLabel) { $Module.InfoLabel.Text = 'Bezig met bekijken...' }
@@ -5673,7 +5790,7 @@ New-ModulePaneel $script:modVersnellen @(
     (New-Knop 'Wijzigingen terugdraaien...' { Invoke-Veilig { Set-Bezig $true; try { Invoke-Herstel } finally { Set-Bezig $false } } })
 ) @() { Start-VersnelAnalyse } 'Opnieuw bekijken'
 
-# --- 4. Hardware upgraden (alleen advies: geen vinkjes, niets uit te voeren)
+# --- 4. Hardware versnellen (alleen advies: geen vinkjes, niets uit te voeren)
 New-ModulePaneel $script:modHardware @(
     (New-Knop 'Prijzen vergelijken' { Start-Process 'https://tweakers.net/pricewatch/' }),
     (New-Knop 'Hardware-info vernieuwen' { Invoke-Veilig { $script:instellingen['AccuDatum'] = $null; Save-Instellingen; Start-Info -Vers } })
@@ -5918,7 +6035,7 @@ $form.add_Shown({
         if ($script:afgesloten.Count) { Write-Log "Ander BitFit-venster gesloten (proces $($script:afgesloten -join ', '))." }
         Write-Opstart 'venster zichtbaar'
         # Opstartvolgorde: 1. hardware-info, 2. software verwijderen en bijwerken inlezen,
-        # 3. nieuwe versie van BitFit zoeken. Windows versnellen en Hardware upgraden pas bij aanklikken.
+        # 3. nieuwe versie van BitFit zoeken. Windows versnellen en Hardware versnellen pas bij aanklikken.
         Start-Info
         $script:opstartFase = 1
         Remove-OudeLogboeken
