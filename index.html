@@ -143,6 +143,10 @@ summary{cursor:pointer;color:var(--blauw)}
       document.getElementById('tAantal').textContent = totaal.toLocaleString('nl-NL');
       document.getElementById('tVersie').textContent = (nieuwste.name || nieuwste.tag_name).replace(/^BitFit\s*/, '');
       document.getElementById('teller').hidden = false;
+      // De nieuwste versie staat altijd in versie.json (ook als een versie zonder release is uitgebracht)
+      return fetch('https://raw.githubusercontent.com/vitall-it/BitFit/main/versie.json', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (v) { if (v && (v.naam || v.versie)) document.getElementById('tVersie').textContent = v.naam || v.versie; });
     })
     .catch(function () { });
 })();
