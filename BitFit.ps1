@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.78 (16-12-2026) - VitAll IT
+    BitFit 0.79 (17-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,9 +140,9 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.50'
-$script:versieNaam = '0.78'
-$script:versieDatum = '16-12-2026'
+$script:versie = '2.51'
+$script:versieNaam = '0.79'
+$script:versieDatum = '17-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -1559,7 +1559,7 @@ $script:modVersnellen = New-Module 'versnellen' 'Windows versnellen' 3 `
 $script:categorieVolgorde = @('Opstarten', 'Processen', 'Opslag', 'Services', 'Instellingen', 'Beveiliging', 'Onderhoud')
 $script:categorieNaam = @{
     'Opstarten'    = 'Programma''s die automatisch starten bij aanmelden'
-    'Processen'    = 'Programma''s die op dit moment veel vragen'
+    'Processen'    = 'Geheugen, en programma''s die op dit moment veel vragen'
     'Opslag'       = 'Opslagruimte'
     'Services'     = 'Windows-services die automatisch starten'
     'Instellingen' = 'Instellingen'
@@ -1950,6 +1950,34 @@ $actDefenderScan = {
     }
     if ([int]$n -gt 0) { return "Scan klaar: $n melding(en). Bekijk Windows-beveiliging > Virus- en bedreigingsbeveiliging." }
     'Scan klaar, niets gevonden.'
+}
+
+# Geheugencompressie: Windows perst weinig gebruikte delen van het geheugen samen in plaats van ze naar
+# de schijf te schrijven. Staat standaard aan; 'optimalisatie'-programma's zetten het soms uit.
+$actGeheugenCompressie = {
+    param($d)
+    if ($d.SysMainUit) {
+        # Zonder de service SysMain werkt geheugencompressie niet
+        & sc.exe config SysMain start= auto | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe gaf foutcode $LASTEXITCODE" }
+        Add-Herstel @{ Type = 'Service'; Naam = 'SysMain'; Start = 'disabled'; Omschrijving = "Service SysMain terug naar 'uitgeschakeld'" }
+        Start-Service -Name SysMain -ErrorAction SilentlyContinue
+    }
+    Enable-MMAgent -MemoryCompression -ErrorAction Stop
+    Add-Herstel @{ Type = 'Geheugencompressie'; Omschrijving = 'Geheugencompressie weer uit' }
+    $script:herstartNodig = $true; $script:herstartReden.Add('geheugencompressie')
+    'Aangezet; Windows gebruikt het na een herstart.'
+}
+
+# Wisselbestand door Windows laten beheren (de standaard). De oude instelling wordt bewaard voor terugdraaien.
+$actWisselbestand = {
+    param($d)
+    $oud = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | ForEach-Object { @{ Naam = [string]$_.Name; Begin = [int]$_.InitialSize; Max = [int]$_.MaximumSize } })
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true } -ErrorAction Stop
+    Add-Herstel @{ Type = 'Wisselbestand'; Oud = $oud; Omschrijving = 'Wisselbestand terug naar de eigen instelling' }
+    $script:herstartNodig = $true; $script:herstartReden.Add('wisselbestand')
+    'Windows beheert het wisselbestand nu zelf; dat werkt na een herstart.'
 }
 
 $actHerstart = {
@@ -2607,9 +2635,11 @@ function Invoke-Analyse {
     foreach ($g in ($groepen | Sort-Object Mem -Descending | Select-Object -First 8)) {
         Write-Log ("  {0,-28} {1,9}  {2,5:N1}% CPU" -f $g.Naam, (Format-Grootte $g.Mem), $g.Cpu)
     }
-    foreach ($g in ($groepen | Where-Object { $_.Mem -ge 500MB -or $_.Cpu -ge 15 } | Sort-Object Mem -Descending | Select-Object -First 10)) {
+    # Is het geheugen krap, dan ook programma's vanaf 300 MB noemen
+    $memGrens = $(if ($ramGebruiktPct -ge 80) { 300MB } else { 500MB })
+    foreach ($g in ($groepen | Where-Object { $_.Mem -ge $memGrens -or $_.Cpu -ge 15 } | Sort-Object Mem -Descending | Select-Object -First 10)) {
         $waarom = @()
-        if ($g.Mem -ge 500MB) { $waarom += "gebruikt nu $(Format-Grootte $g.Mem) geheugen" }
+        if ($g.Mem -ge $memGrens) { $waarom += "gebruikt nu $(Format-Grootte $g.Mem) geheugen" }
         if ($g.Cpu -ge 15)    { $waarom += ('gebruikt nu {0:N0}% van de processor' -f $g.Cpu) }
         if ($g.HeeftVenster) {
             $risico = 'Laag'; $hoe = 'Het script vraagt het programma netjes te sluiten; heb je iets niet opgeslagen, dan krijg je de vraag om op te slaan.'
@@ -2621,6 +2651,52 @@ function Invoke-Analyse {
             -Toelichting ("Dit programma {0}.`r`n`r`n{1}`r`n`r`nDit helpt alleen tot het programma weer start. Start het automatisch, zet het dan ook uit bij Opstarten." -f ($waarom -join ' en '), $hoe) `
             -Actie $actProcesSluiten -Data @{ Naam = $g.Naam; Sessie = $sessie }
     }
+
+    # ---------------------------------------------------------- geheugen: hoe staat het er nu voor
+    try {
+        $commitLimiet = [double]$os.TotalVirtualMemorySize * 1KB
+        $commitPct = $(if ($commitLimiet -gt 0) { [Math]::Round(100 - [double]$os.FreeVirtualMemory * 1KB / $commitLimiet * 100) } else { 0 })
+        $inGebruik = $ramBytes * $ramGebruiktPct / 100
+        $grootste = @($groepen | Sort-Object Mem -Descending | Select-Object -First 5 | ForEach-Object { '{0} ({1})' -f $_.Naam, (Format-Grootte $_.Mem) })
+        $krap = ($ramGebruiktPct -ge 85 -or $commitPct -ge 90)
+        Write-Log ("Geheugen nu: {0}% in gebruik; toegewezen {1}% van de limiet ({2})" -f $ramGebruiktPct, $commitPct, (Format-Grootte $commitLimiet))
+        $toel = "Nu in gebruik: {0} van {1} ({2}%). Toegewezen (wat programma's hebben gereserveerd, geheugen plus wisselbestand): {3}% van de limiet van {4}.`r`n`r`nDe grootste verbruikers nu: {5}.`r`n`r`n" -f (Format-Grootte $inGebruik), (Format-Grootte $ramBytes), $ramGebruiktPct, $commitPct, (Format-Grootte $commitLimiet), $(if ($grootste.Count) { $grootste -join ', ' } else { 'onbekend' })
+        if ($krap) { $toel += "Dat is krap: Windows moet nu geheugen naar de schijf schrijven, en dat maakt de pc traag. Sluit wat je niet gebruikt (hieronder staan de programma's die nu veel vragen).`r`n`r`n" }
+        $toel += "Waarom BitFit geen knop 'geheugen opschonen' heeft: zulke programma's halen alleen het geheugen leeg dat Windows als snelle voorraad gebruikt. Daarna moet alles weer van de schijf komen, dus de pc wordt er eerst trager van. Vrij geheugen is in Windows onbenut geheugen.`r`n`r`nWat wel helpt:`r`n- programma's sluiten die veel vragen (hieronder);`r`n- minder programma's laten meestarten (groep Opstarten);`r`n- in de browser slaaptabbladen aan laten (Edge: Instellingen > Systeem en prestaties; Chrome: Instellingen > Prestaties > Geheugenbesparing);`r`n- zit het bij normaal werk vaak boven de 80%: meer geheugen (zie Hardware versnellen)."
+        Add-Suggestie -Categorie 'Processen' -Titel ("Geheugen nu: {0}% in gebruik ({1} van {2})" -f $ramGebruiktPct, (Format-Grootte $inGebruik), (Format-Grootte $ramBytes)) `
+            -Impact $(if ($krap) { 'Middel' } else { 'Geen' }) -TitelRood:$krap -Volgorde 1 -Toelichting $toel `
+            -Openen $openTaakbeheer -OpenenTekst 'Taakbeheer openen'
+    } catch { Write-Log "Geheugen nu: $($_.Exception.Message)" }
+
+    # Geheugencompressie (standaard aan; alleen melden als het uit staat)
+    try {
+        $mma = Get-MMAgent -ErrorAction Stop
+        $sysMainUit = ((Get-ServiceStartModus 'SysMain') -eq 'disabled')
+        if ($sysMainUit -or -not $mma.MemoryCompression) {
+            Write-Log ("Geheugencompressie: {0}; SysMain uitgeschakeld: {1}" -f $mma.MemoryCompression, $sysMainUit)
+            Add-Suggestie -Categorie 'Instellingen' -Titel 'Geheugencompressie weer aanzetten' -Impact $(if ($ramGB -le 8) { 'Middel' } else { 'Klein' }) -Risico 'Laag' -Admin `
+                -Toelichting ("Windows perst weinig gebruikt geheugen samen in plaats van het naar de schijf te schrijven. Dat is veel sneller, vooral met {0} geheugen. Het staat standaard aan, maar hier staat het uit{1}. Optimalisatieprogramma's zetten dit soms uit.`r`n`r`nWerkt na een herstart. Terug te zetten met de knop Wijzigingen terugdraaien." -f (Format-Grootte $ramBytes), $(if ($sysMainUit) { ' (de service SysMain, die daarvoor nodig is, is uitgeschakeld; BitFit zet die weer op automatisch)' } else { '' })) `
+                -Actie $actGeheugenCompressie -Data @{ SysMainUit = $sysMainUit }
+        }
+    } catch { Write-Log "Geheugencompressie nakijken: $($_.Exception.Message)" }
+
+    # Wisselbestand: geen of een heel klein wisselbestand geeft 'onvoldoende geheugen' en vastlopers
+    try {
+        if (-not $cs.AutomaticManagedPagefile) {
+            $pfs = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
+            $zelfBeheerd = @($pfs | Where-Object { [int]$_.MaximumSize -eq 0 }).Count
+            $maxMB = [double]($pfs | Measure-Object MaximumSize -Sum).Sum
+            Write-Log ("Wisselbestand: zelf ingesteld; {0} bestand(en), samen max {1} MB" -f $pfs.Count, $maxMB)
+            $probleem = $null
+            if ($pfs.Count -eq 0) { $probleem = 'Er is geen wisselbestand.' }
+            elseif (-not $zelfBeheerd -and $maxMB -lt 4096) { $probleem = "Het wisselbestand mag hoogstens $maxMB MB worden." }
+            if ($probleem) {
+                Add-Suggestie -Categorie 'Instellingen' -Titel 'Wisselbestand door Windows laten beheren' -Impact $(if ($ramGB -le 8 -or $commitPct -ge 80) { 'Middel' } else { 'Klein' }) -Risico 'Laag' -Admin `
+                    -Toelichting ("{0} Als het geheugen vol raakt, kan Windows dan nergens heen: programma's lopen vast of sluiten met 'onvoldoende geheugen', ook als er nog schijfruimte genoeg is. Een wisselbestand uitzetten maakt een pc niet sneller.`r`n`r`nBitFit zet het terug op de standaard: Windows bepaalt zelf de grootte. Werkt na een herstart. Terug te zetten met de knop Wijzigingen terugdraaien." -f $probleem) `
+                    -Actie $actWisselbestand
+            }
+        }
+    } catch { Write-Log "Wisselbestand nakijken: $($_.Exception.Message)" }
 
     # ---------------------------------------------------------- schijven
     Set-Status 'Schijven bekijken...' 30
@@ -3425,6 +3501,18 @@ function Invoke-Herstel {
                 'Slaapstand'    { & powercfg.exe /hibernate on; if ($LASTEXITCODE -ne 0) { throw "powercfg foutcode $LASTEXITCODE" } }
                 'StoreOpstart'  { Set-ItemProperty -LiteralPath $h.Sleutel -Name State -Value 2 -Type DWord -ErrorAction Stop }
                 'Firewall'      { foreach ($p in @($h.Profielen)) { Set-NetFirewallProfile -Name $p -Enabled False -ErrorAction Stop } }
+                'Geheugencompressie' { Disable-MMAgent -MemoryCompression -ErrorAction Stop }
+                'Wisselbestand' {
+                    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+                    Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false } -ErrorAction Stop
+                    Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
+                    foreach ($p in @($h.Oud)) {
+                        if (-not $p -or -not $p.Naam) { continue }
+                        $n = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = [string]$p.Naam } -ErrorAction Stop
+                        Set-CimInstance -InputObject $n -Property @{ InitialSize = [uint32]$p.Begin; MaximumSize = [uint32]$p.Max } -ErrorAction Stop
+                    }
+                    $script:herstartNodig = $true
+                }
                 default         { throw "Onbekend type '$($h.Type)'" }
             }
             Write-Log "Teruggedraaid: $($h.Omschrijving)"
@@ -5798,6 +5886,7 @@ $script:snelStartItem.add_Click({ Invoke-Veilig {
 } })
 [void]$script:meerMenu.Items.Add($script:snelStartItem)
 $script:meerMenu.add_Opening({ $script:snelStartItem.Checked = ($script:instellingen['SnelStart'] -ne $false) })
+[void]$script:meerMenu.Items.Add('Wat is er nieuw', $null, { try { Start-Process 'https://github.com/vitall-it/BitFit/blob/main/WIJZIGINGEN.md' } catch { } })
 [void]$script:meerMenu.Items.Add('Zoeken naar nieuwe versie', $null, {
     Invoke-Veilig {
         if (-not (Test-UpdateMogelijk)) { Show-Melding 'Deze versie van BitFit is niet via GitHub geïnstalleerd en werkt zichzelf daarom niet bij.'; return }
