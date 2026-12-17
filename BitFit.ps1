@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.79 (17-12-2026) - VitAll IT
+    BitFit 0.80 (17-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,8 +140,8 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.51'
-$script:versieNaam = '0.79'
+$script:versie = '2.52'
+$script:versieNaam = '0.80'
 $script:versieDatum = '17-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -6647,8 +6647,6 @@ $script:secKlok.add_Tick({
             Start-UpdateZoeken
             try { Start-OnderdelenMeting } catch { }
             try { Update-SnelStart } catch { }
-            # Windows versnellen en Hardware versnellen vooraf bekijken, als je ze nog niet hebt geopend
-            if (-not $script:stil) { $script:voorafNa = (Get-Date).AddSeconds(10) }
             $script:volgendeUpdateCheck = (Get-Date).AddMinutes(3)
         } elseif ($script:opstartFase -eq 0 -and $script:volgendeUpdateCheck -and (Get-Date) -ge $script:volgendeUpdateCheck) {
             # Zolang BitFit open staat elke 3 minuten kijken, stil op de achtergrond
@@ -6666,9 +6664,16 @@ $script:secKlok.add_Tick({
     try { Test-Info } catch { Write-Log "Hardware-info: $_" }
     try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
     try { Test-ZoekenUpdates } catch { Write-Log "Zoeken naar updates: $_" }
+    # Windows versnellen en Hardware versnellen vooraf bekijken, als je ze nog niet hebt geopend:
+    # 3 seconden nadat de softwarelijst en de hardware-info binnen zijn
+    if (-not $script:voorafGepland -and -not $script:stil -and $script:opstartFase -ne 1 -and $script:infoKlaar -and
+        $script:modVerwijderen.Gescand -and -not $script:modVerwijderen.Scannen) {
+        $script:voorafGepland = $true
+        $script:voorafNa = (Get-Date).AddSeconds(3)
+    }
     # In rust vooraf bekijken (idee: klaar als je erop klikt). Niet als BitFit bezig is of je net iets start.
     if ($script:voorafNa -and (Get-Date) -ge $script:voorafNa -and -not $script:bezig -and -not $script:uitvoeren -and
-        -not $script:modBijwerken.Scannen -and -not $script:modVerwijderen.Scannen -and -not $script:modVersnellen.Gescand -and -not $script:modVersnellen.Scannen) {
+        -not $script:modVerwijderen.Scannen -and -not $script:modVersnellen.Gescand -and -not $script:modVersnellen.Scannen) {
         $script:voorafNa = $null
         $script:versnelAuto = $true
         Write-Log 'Windows versnellen en Hardware versnellen: vooraf bekijken in rust.'
@@ -6717,10 +6722,13 @@ $form.add_Shown({
             foreach ($mod in @($script:modBijwerken, $script:modVersnellen, $script:modHardware)) { [void](Restore-Momentopname $mod) }
             Write-Opstart 'vorige uitslag getoond'
         }
-        # Opstartvolgorde: 1. hardware-info, 2. software verwijderen en bijwerken inlezen,
-        # 3. nieuwe versie van BitFit zoeken. Windows versnellen en Hardware versnellen pas bij aanklikken.
+        # Opstarten: hardware-info, de softwarelijst en updates zoeken tegelijk (elk in een eigen werkruimte).
+        # Tot 0.79 wachtten de laatste twee op de hardware-info; dat kostte 9 tot 10 seconden.
+        # Daarna: nieuwe versie van BitFit zoeken; Windows versnellen vooraf zodra de softwarelijst er is.
         Start-Info
-        $script:opstartFase = 1
+        Start-SoftwareScan
+        Start-ZoekenUpdates
+        $script:opstartFase = 2
         Remove-OudeLogboeken
         # Eenmalig: Windows laat programma's zichzelf niet aan Start vastmaken, dus een tip hoe je dat doet
         if (-not $script:instellingen['StartTip'] -and -not $script:stil) {
