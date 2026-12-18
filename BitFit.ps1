@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.82 (18-12-2026) - VitAll IT
+    BitFit 0.83 (18-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,8 +140,8 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.54'
-$script:versieNaam = '0.82'
+$script:versie = '2.55'
+$script:versieNaam = '0.83'
 $script:versieDatum = '18-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -3773,9 +3773,8 @@ $script:blokZoekWinget = {
             if (-not $ps.WaitForExit(90000)) { try { $ps.Kill() } catch { } }
         } catch { }
     }
-    if (-not (Get-Module -ListAvailable -Name $naam)) {
-        # Zonder de PowerShell-module (die staat niet op elke pc; BitFit installeert hem niet zelf):
-        # de tabel lezen die 'winget upgrade' toont. Kolommen op de plaats van de kop (Name/Naam, Id, ...).
+    function Get-WingetTabel {
+        # De tabel lezen die 'winget upgrade' toont. Kolommen op de plaats van de kop (Name/Naam, Id, ...).
         if (-not $wg -or -not (Test-Path -LiteralPath $wg)) { throw 'winget is niet gevonden op deze pc.' }
         $uit = Join-Path $env:TEMP ('bitfit-wgzoek-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
         $ps = Start-Process -FilePath $wg -ArgumentList 'upgrade --include-unknown --accept-source-agreements --disable-interactivity' -WindowStyle Hidden -PassThru -RedirectStandardOutput $uit
@@ -3811,10 +3810,12 @@ $script:blokZoekWinget = {
                 Onbekend = $onbekend
             }
         }
-        return
     }
-    Import-Module $naam
-    foreach ($p in @(Get-WinGetPackage)) {
+    # Zonder de PowerShell-module (die staat niet op elke pc; BitFit installeert hem niet zelf), of als die
+    # een fout geeft: de tabel van 'winget upgrade' lezen
+    if (-not (Get-Module -ListAvailable -Name $naam)) { Get-WingetTabel; return }
+    try { Import-Module $naam; $pakketten = @(Get-WinGetPackage) } catch { Get-WingetTabel; return }
+    foreach ($p in $pakketten) {
         $onbekend = ([string]$p.InstalledVersion -eq 'Unknown')
         $nieuw = [string](@($p.AvailableVersions)[0])
         # Ook programma's waarvan winget de geïnstalleerde versie niet kent, maar wel een versie heeft
@@ -4848,15 +4849,18 @@ function New-Herstelpunt {
                 $laatste = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber | Select-Object -Last 1)
                 if ($laatste.Count) {
                     $t = [Management.ManagementDateTimeConverter]::ToDateTime([string]$laatste[0].CreationTime)
-                    if ($t -gt (Get-Date).AddHours(-24)) { return ('Er is al een herstelpunt van {0:dd-MM HH:mm} ({1}); geen nieuw gemaakt.' -f $t, $laatste[0].Description) }
+                    if ($t -gt (Get-Date).AddHours(-24)) { return [pscustomobject]@{ Nieuw = $false; Tekst = ('Er is al een herstelpunt van {0:dd-MM HH:mm} ({1}); geen nieuw gemaakt.' -f $t, $laatste[0].Description) } }
                 }
             } catch { }
             try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop } catch { }
             $w = $null
             Checkpoint-Computer -Description $omschr -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
-            if ($w) { 'Geen nieuw herstelpunt: Windows maakt er maximaal een per 24 uur, en er is er al een.' } else { 'Herstelpunt gemaakt.' }
+            if ($w) { [pscustomobject]@{ Nieuw = $false; Tekst = 'Geen nieuw herstelpunt: Windows maakt er maximaal een per 24 uur, en er is er al een.' } }
+            else { [pscustomobject]@{ Nieuw = $true; Tekst = 'Herstelpunt gemaakt.' } }
         } -Argumenten @("Voor BitFit $script:stempel")
-        return @{ Ok = $true; Tekst = ($r | Out-String).Trim() }
+        $o = @($r | Where-Object { $_ -and $_.PSObject.Properties['Nieuw'] }) | Select-Object -Last 1
+        if ($o) { return @{ Ok = $true; Nieuw = [bool]$o.Nieuw; Tekst = [string]$o.Tekst } }
+        return @{ Ok = $true; Nieuw = $true; Tekst = ($r | Out-String).Trim() }
     } catch {
         return @{ Ok = $false; Tekst = $_.Exception.Message }
     }
@@ -5005,6 +5009,12 @@ function Start-Uitvoeren([object[]]$Modules) {
                 $samen = 'Gestopt voor de start; er is niets gewijzigd.'
                 return
             }
+            # Geen nieuw herstelpunt (Windows maakt er hoogstens een per 24 uur): laten weten welk herstelpunt geldt
+            if ($hp.Ok -and -not $hp.Nieuw) {
+                $script:herstelMelding = "Geen nieuw herstelpunt gemaakt. $($hp.Tekst -replace '; geen nieuw gemaakt\.', '.') Windows maakt er hoogstens een per 24 uur. Dat herstelpunt is van vóór deze wijzigingen, dus je kunt ze er ook mee terugzetten."
+                if (-not $script:stil) { try { Show-Toast 'Geen nieuw herstelpunt' $script:herstelMelding } catch { } }
+            }
+            if (-not $hp.Ok -and $script:stil) { try { Show-Toast 'Geen herstelpunt' "Het herstelpunt kon niet worden gemaakt: $($hp.Tekst). BitFit is toch doorgegaan." } catch { } }
             if (-not $hp.Ok -and -not $script:stil) {
                 if (-not (Show-Vraag ("Het herstelpunt kon niet worden gemaakt:`r`n{0}`r`n`r`nToch doorgaan zonder herstelpunt?" -f $hp.Tekst) 'Warning')) {
                     foreach ($t in $taken) { $t.Status = ''; Update-TaakItem $t }

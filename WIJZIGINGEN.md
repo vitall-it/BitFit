@@ -2,6 +2,10 @@
 
 De nieuwste versie staat bovenaan. BitFit werkt zichzelf bij; installeren en meer informatie: https://bitfit.vitall.nu
 
+## BitFit 0.83 (18-12-2026)
+- Maakt Windows geen nieuw herstelpunt (Windows maakt er hoogstens één per 24 uur), dan meldt BitFit dat, en zegt het welk herstelpunt er wel is. Lukt een herstelpunt helemaal niet, dan vraagt BitFit zoals eerder of je toch wilt doorgaan; bij de wekelijkse stille run komt er een melding.
+- Geeft de PowerShell-module van winget een fout, dan leest BitFit de lijst met programma's uit winget zelf. Zo staat elk programma apart in de lijst, ook als die module het niet doet.
+
 ## BitFit 0.82 (18-12-2026)
 - Software bijwerken toont nu ook per programma wat winget kan bijwerken op pc's zonder de PowerShell-module van winget. Eerst stond daar alleen "Alle programma's bijwerken", zodat één mislukt programma de hele regel liet mislukken.
 - Hersteld: na het uitvoeren van Windows versnellen werden de herstelgegevens op sommige pc's niet bewaard ("Argumenttypen komen niet overeen"). Terugdraaien kon daardoor niet.
