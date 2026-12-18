@@ -2,6 +2,13 @@
 
 De nieuwste versie staat bovenaan. BitFit werkt zichzelf bij; installeren en meer informatie: https://bitfit.vitall.nu
 
+## BitFit 0.81 (18-12-2026)
+- Mislukt het bijwerken via winget, dan noemt BitFit welk programma het was en welke foutcode het installatieprogramma gaf, met uitleg bij de bekende codes. Eerst stond er alleen de algemene foutcode van winget (bijvoorbeeld 0x8A15002C).
+
+## BitFit 0.80 (17-12-2026)
+- Sneller klaar na het opstarten: de softwarelijst en het zoeken naar updates beginnen meteen, samen met de hardware-info. Eerst wachtten ze daar zo'n 10 seconden op.
+- Windows versnellen wordt vooraf bekeken zodra de softwarelijst er is, en wacht niet meer tot Windows Update klaar is met zoeken.
+
 ## BitFit 0.79 (17-12-2026)
 - Windows versnellen laat zien hoe het geheugen er nu voor staat: hoeveel er in gebruik is, wat programma's hebben gereserveerd en welke programma's het meeste gebruiken. Is het krap, dan wordt die regel rood.
 - Is het geheugen krap (80% of meer), dan noemt BitFit al programma's vanaf 300 MB om af te sluiten (anders vanaf 500 MB).

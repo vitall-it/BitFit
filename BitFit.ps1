@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.80 (17-12-2026) - VitAll IT
+    BitFit 0.81 (18-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,9 +140,9 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.52'
-$script:versieNaam = '0.80'
-$script:versieDatum = '17-12-2026'
+$script:versie = '2.53'
+$script:versieNaam = '0.81'
+$script:versieDatum = '18-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -4184,6 +4184,38 @@ function Add-Hardnekkig([string]$Id, [string]$Nieuw, [bool]$Meteen) {
     Save-Instellingen
 }
 
+# Uit de uitvoer van winget halen welke programma's mislukten, met de foutcode van hun installatieprogramma.
+# winget meldt per programma eerst "(1/3) Found Naam [Id] Version x" (of in het Nederlands "Gevonden ...")
+# en bij een fout "Installer failed with exit code: 1603".
+function Get-WingetMislukt([string[]]$Uitvoer) {
+    $lijst = @()
+    $naam = $null; $id = $null
+    foreach ($r in $Uitvoer) {
+        $m = [regex]::Match($r, '^(?:\(\d+/\d+\)\s*)?(?:Found|Gevonden)\s+(.+?)\s*\[([^\]\s]+)\]')
+        if ($m.Success) { $naam = $m.Groups[1].Value.Trim(); $id = $m.Groups[2].Value; continue }
+        $f = [regex]::Match($r, '(?:exit code|afsluitcode|foutcode)\D*?(-?\d{1,10})\s*$')
+        if ($f.Success -and ($r -match 'fail|mislukt|fout')) {
+            $c = [int64]$f.Groups[1].Value
+            if ($c -lt 0) { $c += 4294967296 }
+            $lijst += [pscustomobject]@{ Naam = $naam; Id = $id; Code = $c; Uitleg = (Get-InstallerUitleg $c) }
+        }
+    }
+    return $lijst
+}
+# De meest voorkomende foutcodes van installatieprogramma's (MSI en enkele bekende)
+function Get-InstallerUitleg([int64]$Code) {
+    switch ($Code) {
+        1602 { return 'geannuleerd' }
+        1603 { return 'het installatieprogramma liep vast; vaak draait het programma nog' }
+        1618 { return 'er liep al een andere installatie' }
+        1619 { return 'het installatiebestand kon niet worden geopend' }
+        1638 { return 'er staat al een andere versie van dit programma' }
+        1641 { return 'gelukt; Windows wordt opnieuw opgestart' }
+        3010 { return 'gelukt; Windows moet opnieuw opstarten' }
+        default { return '' }
+    }
+}
+
 $script:actWinget = {
     param($d)
     $wg = Get-WingetPad
@@ -4241,13 +4273,26 @@ $script:actWinget = {
             '0x8A150109' { 'Gelukt, maar Windows moet opnieuw opstarten om het af te maken.' }
             '0x8A15010A' { 'Windows moet eerst opnieuw opstarten; probeer het daarna opnieuw.' }
             '0x8A150011' { 'Het gedownloade bestand klopt niet met wat winget verwacht (controlegetal). Meestal is de maker net een nieuwe versie aan het uitbrengen; probeer het later opnieuw.' }
+            '0x8A15002C' { 'Niet elk programma kon worden bijgewerkt; de andere wel.' }
             default { '' }
         }
-        $reden = @($uitvoer | Where-Object { $_ -match 'exit code|afsluitcode|failed|mislukt|error|fout' } | Select-Object -Last 1)
+        $mislukt = @(Get-WingetMislukt $uitvoer)
         if ($d.Id) { Add-Hardnekkig $d.Id $d.Nieuw $false }
         $tekst = "winget gaf foutcode $hex."
         if ($uitleg) { $tekst += " $uitleg" }
-        if ($reden.Count) { $tekst += " (winget: $($reden[0]))" }
+        if ($mislukt.Count) {
+            # Per programma: welk installatieprogramma faalde, met de code zoals de maker die gebruikt (hex)
+            $delen = foreach ($x in $mislukt) {
+                $wie = $(if ($x.Naam) { $x.Naam } elseif ($d.Naam) { $d.Naam } else { 'een programma' })
+                $c = $(if ($x.Code -gt 65535) { '0x{0:X8}' -f $x.Code } else { [string]$x.Code })
+                "$wie (installatieprogramma gaf foutcode $c$(if ($x.Uitleg) { ': ' + $x.Uitleg }))"
+            }
+            $tekst += ' Mislukt: ' + ($delen -join '; ') + '.'
+            if (-not ($mislukt | Where-Object { $_.Uitleg })) { $tekst += ' Sluit het programma en probeer het opnieuw; lukt dat niet, werk het dan bij via het programma zelf of de website van de maker.' }
+        } else {
+            $reden = @($uitvoer | Where-Object { $_ -match 'exit code|afsluitcode|failed|mislukt|error|fout' } | Select-Object -Last 1)
+            if ($reden.Count) { $tekst += " (winget: $($reden[0]))" }
+        }
         throw $tekst
     }
     if ($d.Alles) { return 'winget is klaar.' }
