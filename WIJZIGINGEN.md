@@ -2,6 +2,12 @@
 
 De nieuwste versie staat bovenaan. BitFit werkt zichzelf bij; installeren en meer informatie: https://bitfit.vitall.nu
 
+## BitFit 0.82 (18-12-2026)
+- Software bijwerken toont nu ook per programma wat winget kan bijwerken op pc's zonder de PowerShell-module van winget. Eerst stond daar alleen "Alle programma's bijwerken", zodat één mislukt programma de hele regel liet mislukken.
+- Hersteld: na het uitvoeren van Windows versnellen werden de herstelgegevens op sommige pc's niet bewaard ("Argumenttypen komen niet overeen"). Terugdraaien kon daardoor niet.
+- Windows versnellen zoekt niet meer apart naar een BIOS-update terwijl Software bijwerken al bij Windows Update zoekt. Dat scheelde op een laptop zo'n 40 seconden.
+- In het logboek staan de opstarttijden ("Opstart:") nu alleen bij het opstarten.
+
 ## BitFit 0.81 (18-12-2026)
 - Mislukt het bijwerken via winget, dan noemt BitFit welk programma het was en welke foutcode het installatieprogramma gaf, met uitleg bij de bekende codes. Eerst stond er alleen de algemene foutcode van winget (bijvoorbeeld 0x8A15002C).
 

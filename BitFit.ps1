@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.81 (18-12-2026) - VitAll IT
+    BitFit 0.82 (18-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,8 +140,8 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.53'
-$script:versieNaam = '0.81'
+$script:versie = '2.54'
+$script:versieNaam = '0.82'
 $script:versieDatum = '18-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -400,6 +400,9 @@ function Save-Instellingen {
 }
 
 function Write-Opstart([string]$Wat) {
+    if (-not $script:opstartGelogd) { $script:opstartGelogd = @{} }
+    if ($script:opstartGelogd[$Wat]) { return }   # alleen bij het opstarten, niet bij elke volgende keer zoeken
+    $script:opstartGelogd[$Wat] = $true
     Write-Log ('Opstart: {0} na {1:N1} s' -f $Wat, $script:opstartKlok.Elapsed.TotalSeconds)
 }
 
@@ -2230,9 +2233,12 @@ $script:blokZoekFirmware = {
 }
 function Get-FirmwareUpdates {
     $bw = $script:modBijwerken
-    if ($bw -and $bw.Gescand) {
+    if ($bw -and $bw.Gescand -and -not $bw.Extra['Voorlopig'] -and -not $bw.Scannen) {
         return [pscustomobject]@{ Ok = $true; Titels = @($bw.Taken | Where-Object { $_.Data -and $_.Data.Soort -eq 'firmware' } | ForEach-Object { [string]$_.Data.Titel }) }
     }
+    # Zoekt Software bijwerken nu al bij Windows Update, dan niet nog een keer: dat wachtte in 0.80 tot 40
+    # seconden op dezelfde Windows-service. Een BIOS-update verschijnt dan bij Software bijwerken.
+    if ($bw -and $bw.Scannen) { return [pscustomobject]@{ Ok = $null; Bezig = $true; Titels = @() } }
     try { return [pscustomobject]@{ Ok = $true; Titels = @(Invoke-OpAchtergrond -MaxMinuten 3 -Blok $script:blokZoekFirmware | Where-Object { $_ }) } }
     catch { Write-Log "BIOS zoeken via Windows Update: $($_.Exception.Message)"; return [pscustomobject]@{ Ok = $false; Titels = @() } }
 }
@@ -2986,6 +2992,9 @@ function Invoke-Analyse {
         if (@($fw.Titels).Count) {
             $fwTekst = "Windows Update heeft een nieuwere BIOS/firmware voor deze pc:`r`n  " + (@($fw.Titels) -join "`r`n  ") + "`r`nInstalleer die zelf via Windows Update > Geavanceerde opties > Optionele updates, met de lader aangesloten. BitFit installeert geen BIOS: valt de stroom uit tijdens een BIOS-update, dan start de pc soms niet meer op."
             $fwVerdict = 'BIOS bijwerken'; $fwOpen = @{ Uri = 'ms-settings:windowsupdate-optionalupdates' }; $fwKnop = 'Optionele updates'
+        } elseif ($fw.Bezig) {
+            $fwTekst = "Software bijwerken vraagt Windows Update nu wat er is. Biedt Windows een nieuwere BIOS aan, dan staat die daar (bij 'Niet automatisch: zelf doen')." + $(if ($biosOud) { ' Deze BIOS is ouder dan drie jaar; kijk ook op de website van de fabrikant.' } else { '' })
+            $fwVerdict = $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }); $fwOpen = @{ Uri = $biosZoek }; $fwKnop = 'BIOS opzoeken'
         } elseif ($fw.Ok) {
             $fwTekst = "Windows Update biedt geen nieuwere BIOS aan. $kortMerk zet BIOS-updates meestal ook in Windows Update, maar niet altijd" + $(if ($biosOud) { '; omdat deze BIOS ouder is dan drie jaar, is het de moeite waard om op de website van de fabrikant te kijken.' } else { '. Wil je het zeker weten, kijk dan op de website van de fabrikant.' })
             $fwVerdict = $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }); $fwOpen = @{ Uri = $biosZoek }; $fwKnop = 'BIOS opzoeken'
@@ -2993,7 +3002,7 @@ function Invoke-Analyse {
             $fwTekst = 'Windows Update kon BitFit nu niet vragen of er een nieuwere BIOS is. Kijk op de website van de fabrikant.'
             $fwVerdict = $(if ($isLaptopPc) { 'Niet te vervangen' } else { 'Niet zinvol' }); $fwOpen = @{ Uri = $biosZoek }; $fwKnop = 'BIOS opzoeken'
         }
-        Write-Log ("BIOS: {0}; nieuwere via Windows Update: {1}" -f $biosTekst, $(if (@($fw.Titels).Count) { @($fw.Titels) -join '; ' } elseif ($fw.Ok) { 'geen' } else { 'zoeken mislukt' }))
+        Write-Log ("BIOS: {0}; nieuwere via Windows Update: {1}" -f $biosTekst, $(if (@($fw.Titels).Count) { @($fw.Titels) -join '; ' } elseif ($fw.Bezig) { 'zie Software bijwerken' } elseif ($fw.Ok) { 'geen' } else { 'zoeken mislukt' }))
         # Een moederbord of BIOS maakt de pc niet sneller: snelheidswinst altijd 'Geen'
         Add-Suggestie -Categorie 'Hardware' -Titel ("Moederbord: {0}" -f $(if ($bordNaam) { $bordNaam } else { $merkModel })) -Impact 'Geen' -Kosten '' `
             -Verdict $fwVerdict -Volgorde 10 -TitelRood:(@($fw.Titels).Count -gt 0) `
@@ -3701,7 +3710,23 @@ $script:modVersnellen.Na = {
     param($taken)
     if ($script:HerstelInfo.Count -gt 0) {
         $herstelBestand = Join-Path $script:werkMap ("herstel-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        ConvertTo-Json -InputObject @($script:HerstelInfo) -Depth 4 | Set-Content -LiteralPath $herstelBestand -Encoding UTF8
+        # Eerst omzetten naar eenvoudige waarden (tekst, getallen, lijsten): JSON maken struikelde in 0.81
+        # op één pc ('Argumenttypen komen niet overeen'), waardoor terugdraaien niet kon.
+        $plat = foreach ($h in $script:HerstelInfo) {
+            $o = [ordered]@{}
+            $props = $(if ($h -is [System.Collections.IDictionary]) { foreach ($k in $h.Keys) { [pscustomobject]@{ Name = [string]$k; Value = $h[$k] } } } else { $h.PSObject.Properties })
+            foreach ($p in $props) {
+                $v = $p.Value
+                if ($null -eq $v -or $v -is [string] -or $v -is [ValueType]) { $o[$p.Name] = $v }
+                elseif ($v -is [System.Collections.IDictionary]) { $o[$p.Name] = $v }
+                elseif ($v -is [System.Collections.IEnumerable]) {
+                    $o[$p.Name] = @(foreach ($x in $v) { if ($null -eq $x -or $x -is [string] -or $x -is [ValueType] -or $x -is [System.Collections.IDictionary]) { $x } else { [string]$x } })
+                } else { $o[$p.Name] = [string]$v }
+            }
+            $o
+        }
+        $json = ConvertTo-Json -InputObject @($plat) -Depth 4
+        [IO.File]::WriteAllText($herstelBestand, $json, (New-Object System.Text.UTF8Encoding $true))
         Write-Log "Herstelgegevens bewaard: $herstelBestand"
     }
 }
@@ -3739,9 +3764,6 @@ $script:wuCodes = @{ 0 = 'niet gestart'; 1 = 'bezig'; 2 = 'gelukt'; 3 = 'gelukt 
 $script:blokZoekWinget = {
     $ErrorActionPreference = 'Stop'
     $naam = 'Microsoft.WinGet.Client'
-    if (-not (Get-Module -ListAvailable -Name $naam)) {
-        throw "De PowerShell-module $naam staat niet op deze pc. BitFit installeert die niet zelf."
-    }
     # Eerst de bronnen van winget vernieuwen, anders kijkt winget naar een verouderde lijst
     $wg = [string]$args[0]
     if ($wg -and (Test-Path -LiteralPath $wg)) {
@@ -3750,6 +3772,46 @@ $script:blokZoekWinget = {
             [void]$ps.Handle
             if (-not $ps.WaitForExit(90000)) { try { $ps.Kill() } catch { } }
         } catch { }
+    }
+    if (-not (Get-Module -ListAvailable -Name $naam)) {
+        # Zonder de PowerShell-module (die staat niet op elke pc; BitFit installeert hem niet zelf):
+        # de tabel lezen die 'winget upgrade' toont. Kolommen op de plaats van de kop (Name/Naam, Id, ...).
+        if (-not $wg -or -not (Test-Path -LiteralPath $wg)) { throw 'winget is niet gevonden op deze pc.' }
+        $uit = Join-Path $env:TEMP ('bitfit-wgzoek-{0}.txt' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
+        $ps = Start-Process -FilePath $wg -ArgumentList 'upgrade --include-unknown --accept-source-agreements --disable-interactivity' -WindowStyle Hidden -PassThru -RedirectStandardOutput $uit
+        [void]$ps.Handle
+        if (-not $ps.WaitForExit(180000)) { try { $ps.Kill() } catch { }; throw 'winget upgrade gaf binnen 3 minuten geen antwoord.' }
+        $regels = @(Get-Content -LiteralPath $uit -Encoding UTF8 -ErrorAction SilentlyContinue)
+        Remove-Item -LiteralPath $uit -Force -ErrorAction SilentlyContinue
+        $kop = -1
+        for ($k = 0; $k -lt $regels.Count - 1; $k++) {
+            if ($regels[$k + 1] -match '^\s*-{10,}\s*$' -and $regels[$k] -match '\sId\s') { $kop = $k; break }
+        }
+        if ($kop -lt 0) { return }   # geen tabel: niets bij te werken
+        $pos = @([regex]::Matches($regels[$kop], '\S+') | ForEach-Object { $_.Index })
+        if ($pos.Count -lt 4) { throw "De uitvoer van winget upgrade is niet te lezen: $($regels[$kop])" }
+        for ($k = $kop + 2; $k -lt $regels.Count; $k++) {
+            $r = [string]$regels[$k]
+            if (-not $r.Trim() -or $r -match '^\d+\s.*(upgrade|beschikbaar|available)') { break }
+            $kol = @(for ($c = 0; $c -lt $pos.Count; $c++) {
+                $b = $pos[$c]; $e = $(if ($c + 1 -lt $pos.Count) { [Math]::Min($pos[$c + 1], $r.Length) } else { $r.Length })
+                $(if ($b -lt $r.Length -and $e -gt $b) { $r.Substring($b, $e - $b).Trim() } else { '' })
+            })
+            $id = $kol[1]
+            if (-not $id -or $id -match '\s|…') { continue }
+            $nu = $kol[2]; $nieuw = $kol[3]
+            if (-not $nieuw) { continue }
+            $onbekend = ($nu -eq 'Unknown' -or $nu -eq 'Onbekend')
+            [pscustomobject]@{
+                Naam     = $kol[0].TrimEnd('…')
+                Id       = $id
+                Nu       = $(if ($onbekend) { 'onbekend' } else { $nu })
+                Nieuw    = $nieuw
+                Bron     = $(if ($pos.Count -ge 5) { $kol[4] } else { '' })
+                Onbekend = $onbekend
+            }
+        }
+        return
     }
     Import-Module $naam
     foreach ($p in @(Get-WinGetPackage)) {
@@ -5037,7 +5099,7 @@ function Start-Uitvoeren([object[]]$Modules) {
             if ($eigen.Count -eq 0 -or -not $mod.Na) { continue }
             $script:actieTitel = "$($mod.Naam): afronden"
             $script:actieStart = Get-Date
-            try { & $mod.Na $eigen } catch { Write-Log "Afronden $($mod.Naam): $($_.Exception.Message)" }
+            try { & $mod.Na $eigen } catch { Write-Log ("Afronden {0}: {1} [regel {2}: {3}]" -f $mod.Naam, $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber, ([string]$_.InvocationInfo.Line).Trim()) }
         }
 
         $duur = (Get-Date) - $script:runStart
