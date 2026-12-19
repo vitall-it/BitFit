@@ -2,6 +2,13 @@
 
 De nieuwste versie staat bovenaan. BitFit werkt zichzelf bij; installeren en meer informatie: https://bitfit.vitall.nu
 
+## BitFit 0.84 (19-12-2026)
+- Nieuw: het Keuringsrapport, de APK van je pc op één scherm. Per onderdeel de uitslag en een oordeel: in orde, gratis winst, veiliger, let op of aanschaf loont. Het rapport staat bovenaan in de zijbalk en is het eerste wat je ziet.
+- Hardware (processor, geheugen, schijven, videokaart, beeldscherm, accu, aansluitingen), veiligheid (BIOS, virusscanner, firewall, updates) en onderhoud (opstarten, opruimen, geheugengebruik).
+- Klik op een regel en dan op de knop om naar dat onderdeel te gaan.
+- Knop "Gratis verbeteringen aanvinken": zet de updates en de veilige keuzes van Windows versnellen klaar; daarna Alles starten.
+- Website vernieuwd: "Gratis APK en beurt voor je pc", met duidelijkere installatiestappen.
+
 ## BitFit 0.83 (18-12-2026)
 - Maakt Windows geen nieuw herstelpunt (Windows maakt er hoogstens één per 24 uur), dan meldt BitFit dat, en zegt het welk herstelpunt er wel is. Lukt een herstelpunt helemaal niet, dan vraagt BitFit zoals eerder of je toch wilt doorgaan; bij de wekelijkse stille run komt er een melding.
 - Geeft de PowerShell-module van winget een fout, dan leest BitFit de lijst met programma's uit winget zelf. Zo staat elk programma apart in de lijst, ook als die module het niet doet.

@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    BitFit 0.83 (18-12-2026) - VitAll IT
+    BitFit 0.84 (19-12-2026) - VitAll IT
     Eén venster voor drie onderdelen: Software verwijderen, Software bijwerken en Windows versnellen.
     Per onderdeel vink je aan wat mag; daarna voer je één onderdeel uit of alles achter elkaar.
 
@@ -140,9 +140,9 @@ if (-not $script:bitfitPad) { $script:bitfitPad = $PSCommandPath }
 if (-not $script:bitfitMap) { $script:bitfitMap = $PSScriptRoot }
 # versie = intern nummer voor het bijwerken: loopt altijd op (pc's halen alleen een hoger nummer op).
 # versieNaam = het nummer dat je overal ziet. Bij een nieuwe versie gaan ze allebei 0.01 omhoog.
-$script:versie = '2.55'
-$script:versieNaam = '0.83'
-$script:versieDatum = '18-12-2026'
+$script:versie = '2.56'
+$script:versieNaam = '0.84'
+$script:versieDatum = '19-12-2026'
 $script:opstartKlok = [System.Diagnostics.Stopwatch]::StartNew()
 $script:psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -582,6 +582,7 @@ function Update-ModuleLijst($Module) {
     Hide-AdviesVinkjes $Module
     Show-Details $Module $null
     Update-Tellers
+    if ($Module.Sleutel -in 'hardware', 'versnellen', 'bijwerken') { $script:keuringVuil = $true }
     if ($Module.Extra['NaLijst']) { try { & $Module.Extra['NaLijst'] } catch { } }
 }
 
@@ -786,6 +787,12 @@ function Update-Tellers {
 }
 
 function Get-ZijStatus($Module) {
+    if ($Module.Sleutel -eq 'keuring') {
+        $t = $Module.Extra['Telling']
+        if (-not $t) { return 'Wordt gekeurd...' }
+        $d = @(foreach ($o in @(@('gratis winst', 'winst'), @('veiliger', 'veiliger'), @('let op', 'let op'), @('aanschaf loont', 'aanschaf'))) { if ($t[$o[0]]) { "$($t[$o[0]]) $($o[1])" } })
+        return $(if ($d.Count) { $d -join ' · ' } else { 'alles in orde' })
+    }
     if ($script:uitvoeren -and $script:huidigeTaak -and $script:huidigeTaak.Module -eq $Module) { return 'Bezig...' }
     if ($Module.Scannen) { return 'Bezig met zoeken...' }
     if (-not $Module.Gescand) { return $(if ($Module.Sleutel -in 'versnellen', 'hardware') { 'Klik om te bekijken' } else { 'Nog niet bekeken' }) }
@@ -4738,8 +4745,252 @@ function Update-WekelijkseTaak {
     }
 }
 
+# ================================================================== onderdeel 0: Keuringsrapport
+# De APK van de pc op één scherm, zoals op bitfit.vitall.nu: per onderdeel de uitslag en een oordeel
+# (in orde, gratis winst, veiliger, let op, aanschaf loont). Het rapport meet zelf niets: het leest de
+# uitslagen van Hardware versnellen, Windows versnellen en Software bijwerken (ook de bewaarde uitslag
+# van de vorige keer). Klik op een regel en dan op de knop om naar dat onderdeel te gaan.
+$script:modKeuring = New-Module 'keuring' 'Keuringsrapport' 0 `
+    'De APK van je pc: per onderdeel de uitslag. Klik op een regel voor uitleg en om erheen te gaan.' `
+    @('Onderdeel', 'Uitslag', 'Oordeel', 'Status', 'Tijd') `
+    @(150, 520, 130, 0, 0)
+$script:modKeuring.Groepen = @(
+    @('hardware', 'Hardware'),
+    @('veilig', 'Veiligheid'),
+    @('onderhoud', 'Onderhoud')
+)
+$script:modKeuring.Sorteer = { param($taken) $taken }
+$script:modKeuring.Extra['BreedKolom'] = 1
+$script:modKeuring.Legenda = "Zo leest BitFit je pc, net als bij een APK:`r`n" +
+    "  in orde: niets te doen`r`n" +
+    "  gratis winst: sneller zonder iets te kopen (een instelling, een driver, opruimen)`r`n" +
+    "  veiliger: een update of beveiligingsinstelling die ontbreekt`r`n" +
+    "  let op: iets wat aandacht nodig heeft, zoals een slijtende accu of een schijf met problemen`r`n" +
+    "  aanschaf loont: een upgrade die echt verschil maakt, met wat het ongeveer kost`r`n`r`n" +
+    "Met 'Gratis verbeteringen aanvinken' zet BitFit de updates en de veilige keuzes van Windows versnellen klaar; daarna klik je op Alles starten. " +
+    "Gratis winst die in het BIOS of in Windows-instellingen zit (zoals de geheugensnelheid of de verversing van het scherm), doe je zelf; de uitleg staat bij de regel."
+$script:keuringVuil = $false
+
+# Oordeel -> kleur in de lijst
+$script:keurKleur = @{
+    'in orde'          = @($script:kGroen, $false)
+    'gratis winst'     = @($script:kOranje, $true)
+    'veiliger'         = @($script:kPetrol, $true)
+    'let op'           = @($script:kHoog, $true)
+    'aanschaf loont'   = @($script:kDonkerblauw, $true)
+    'nog niet bekeken' = @($script:kGrijs, $false)
+}
+
+# Naar een regel in een ander onderdeel: dat onderdeel openen, ingeklapte groep openklappen en de regel kiezen
+function Select-Taak($Module, $Taak, $Ouder) {
+    if (-not $Module -or -not $Module.Lv) { return }
+    foreach ($poging in 1, 2) {
+        foreach ($it in $Module.Lv.Items) {
+            if ($Taak -and $it.Tag -eq $Taak) {
+                $it.Selected = $true; $it.Focused = $true; $it.EnsureVisible(); [void]$Module.Lv.Focus()
+                Show-Details $Module $Taak
+                return
+            }
+        }
+        # Niet te zien: de subregel zit in een ingeklapte groep
+        if ($poging -eq 1 -and $Ouder -and $Ouder.PSObject.Properties['InklapSleutel'] -and $Ouder.InklapSleutel -and -not $Ouder.InklapOpen) { Switch-Inklap $Module $Ouder }
+    }
+    if ($Ouder -and $Ouder.Item) { $Ouder.Item.Selected = $true; $Ouder.Item.EnsureVisible(); Show-Details $Module $Ouder }
+}
+$script:openKeuring = {
+    param($d)
+    Show-Module $d.Doel
+    Select-Taak $d.Doel $d.Taak $d.Ouder
+}
+
+function Update-Keuring {
+    $K = $script:modKeuring
+    if (-not $K) { return }
+    # .ToArray() in plaats van @(...): @() om een List[object] geeft in PowerShell soms 'Argumenttypen komen niet overeen'
+    $H = $script:modHardware.Taken.ToArray(); $V = $script:modVersnellen.Taken.ToArray(); $B = $script:modBijwerken.Taken.ToArray()
+    $kaal = { param($t) (([string]$t.Titel).Trim() -replace ('^' + [char]0x21B3 + '\s*'), '').Trim() }
+    $vg = { param($t) $(if ($t.Data -and $null -ne $t.Data.Volgorde) { [int]$t.Data.Volgorde } else { -1 }) }
+    $rood = { param($t) [bool]@($t.Kleuren | Where-Object { $_ -and $_[0] -eq 0 }).Count }
+    $kol = { param($t, $i) $(if ($t.Kolommen -and $t.Kolommen.Count -gt $i) { [string]$t.Kolommen[$i] } else { '' }) }
+    $rijen = New-Object System.Collections.Generic.List[object]
+    $voeg = {
+        param($Groep, $Onderdeel, $Uitslag, $Oordeel, $Doel, $Taak, $Ouder)
+        $rijen.Add([pscustomobject]@{ Groep = $Groep; Onderdeel = $Onderdeel; Uitslag = $Uitslag; Oordeel = $Oordeel; Doel = $Doel; Taak = $Taak; Ouder = $Ouder })
+    }
+
+    # ---------------------------------------------------------- hardware (uit Hardware versnellen)
+    if (-not $H.Count) {
+        & $voeg 'hardware' 'Hardware' $(if ($script:modHardware.Scannen -or $script:modVersnellen.Scannen) { 'wordt bekeken...' } else { 'nog niet bekeken; BitFit kijkt zodra het even niets anders doet' }) 'nog niet bekeken' $script:modHardware $null $null
+    } else {
+        $bij = { param($van, $tot) @($H | Where-Object { $v = & $vg $_; $v -ge $van -and $v -le $tot }) }
+        # Processor (20 en 21)
+        $p = @(& $bij 20 20); $pk = @(& $bij 21 21)
+        $rem = @($p | Where-Object { ([string]$_.Titel) -like 'De processor is de beperkende factor*' })
+        if ($pk.Count -and (& $rood $pk[0])) { & $voeg 'hardware' 'Processor' ((& $kaal $pk[0]) -replace '^Processor:\s*', '') 'let op' $script:modHardware $pk[0] $p[-1] }
+        elseif ($rem.Count) { & $voeg 'hardware' 'Processor' 'remt de rest van de pc af; alleen een nieuwe pc helpt' 'aanschaf loont' $script:modHardware $rem[0] $null }
+        elseif ($p.Count) { & $voeg 'hardware' 'Processor' $(if ($pk.Count) { (& $kaal $pk[0]) -replace '^Processor:\s*', '' } else { (& $kaal $p[-1]) -replace '^Processor:\s*', '' }) 'in orde' $script:modHardware $(if ($pk.Count) { $pk[0] } else { $p[-1] }) $p[-1] }
+        # Geheugen (40 en 41)
+        $g = @(& $bij 40 40); $gk = @(& $bij 41 41)
+        if ($gk.Count -and (& $kol $gk[0] 2) -eq 'gratis' -and (& $kol $gk[0] 0) -ne 'Geen') { & $voeg 'hardware' 'Geheugen' ((& $kaal $gk[0]) -replace '^Geheugen:\s*', '') 'gratis winst' $script:modHardware $gk[0] $g[0] }
+        elseif ($gk.Count -and (& $rood $gk[0])) { & $voeg 'hardware' 'Geheugen' ((& $kaal $gk[0]) -replace '^Geheugen:\s*', '') 'let op' $script:modHardware $gk[0] $g[0] }
+        elseif ($g.Count -and (& $kol $g[0] 0) -in 'Hoog', 'Middel') { & $voeg 'hardware' 'Geheugen' ('{0}{1}' -f (& $kaal $g[0]), $(if (& $kol $g[0] 2) { ' · ' + (& $kol $g[0] 2) } else { '' })) 'aanschaf loont' $script:modHardware $g[0] $null }
+        elseif ($g.Count -or $gk.Count) { & $voeg 'hardware' 'Geheugen' $(if ($gk.Count) { ((& $kaal $gk[0]) -replace '^Geheugen:\s*', '' -replace '\s*\(in orde\)$', '') } else { & $kaal $g[0] }) 'in orde' $script:modHardware $(if ($gk.Count) { $gk[0] } else { $g[0] }) $(if ($g.Count) { $g[0] } else { $null }) }
+        # Schijven (50 tot en met 59)
+        $s = @(& $bij 50 50); $sk = @(& $bij 51 59)
+        $sProb = @($sk | Where-Object { (& $rood $_) -or ([string]$_.Titel) -match 'problemen' })
+        if ($sProb.Count) { & $voeg 'hardware' 'Schijven' (& $kaal $sProb[0]) 'let op' $script:modHardware $sProb[0] $(if ($s.Count) { $s[0] } else { $null }) }
+        elseif ($s.Count -and (& $kol $s[0] 0) -in 'Hoog', 'Middel') { & $voeg 'hardware' 'Schijven' ('{0}{1}' -f ((& $kaal $s[0]) -replace '^Meer opslag:\s*', ''), $(if (& $kol $s[0] 2) { ' · ' + (& $kol $s[0] 2) } else { '' })) 'aanschaf loont' $script:modHardware $s[0] $null }
+        elseif ($s.Count) {
+            $st = $(if ($script:sysVrijTekst) { [string]$script:sysVrijTekst } else { 'Windows-schijf' })
+            if (([string]$s[0].Titel) -match 'niet gemeten') { $st += ' · snelheid nog niet gemeten' }
+            & $voeg 'hardware' 'Schijven' $st 'in orde' $script:modHardware $s[0] $null
+        }
+        # Videokaart (31)
+        $vk = @(& $bij 31 31); $vp = @(& $bij 30 30)
+        if ($vk.Count) {
+            $o = $(if ((& $kol $vk[0] 1) -eq 'Driver bijwerken') { 'gratis winst' } elseif (& $rood $vk[0]) { 'let op' } else { 'in orde' })
+            & $voeg 'hardware' 'Videokaart' ((& $kaal $vk[0]) -replace '^Videokaart:\s*', '') $o $script:modHardware $vk[0] $(if ($vp.Count) { $vp[-1] } else { $null })
+        }
+        # Beeldscherm (76)
+        $bs = @(& $bij 76 76); $cp = @(& $bij 70 70)
+        if ($bs.Count) {
+            $o = $(if ((& $kol $bs[0] 2) -eq 'gratis' -and (& $kol $bs[0] 0) -ne 'Geen') { 'gratis winst' } else { 'in orde' })
+            & $voeg 'hardware' 'Beeldscherm' ((& $kaal $bs[0]) -replace '^Beeldscherm:\s*', '' -replace '\s*\(in orde\)$', '') $o $script:modHardware $bs[0] $(if ($cp.Count) { $cp[0] } else { $null })
+        }
+        # Accu (60): alleen bij laptops
+        $ac = @(& $bij 60 60)
+        if ($ac.Count) {
+            $t = [string]$ac[0].Titel
+            $o = $(if ($t -match 'laadt niet' -or (& $kol $ac[0] 0) -ne 'Geen') { 'let op' } else { 'in orde' })
+            $u = $(if ($t -match '\((.+)\)') { $Matches[1] } elseif ($o -eq 'in orde') { 'in orde' } else { 'aan vervanging toe' })
+            & $voeg 'hardware' 'Accu' $u $o $script:modHardware $ac[0] $null
+        }
+        # Aansluitingen (71 tot en met 75)
+        $po = @(& $bij 71 75)
+        $poProb = @($po | Where-Object { (& $kol $_ 0) -in 'Hoog', 'Middel' })
+        if ($poProb.Count) {
+            $o = $(if (([string]$poProb[0].Titel) -match 'Netwerkkabel') { 'let op' } else { 'aanschaf loont' })
+            & $voeg 'hardware' 'Aansluitingen' (& $kaal $poProb[0]) $o $script:modHardware $poProb[0] $(if ($cp.Count) { $cp[0] } else { $null })
+        } elseif ($po.Count) { & $voeg 'hardware' 'Aansluitingen' 'wifi, netwerk, USB en Bluetooth' 'in orde' $script:modHardware $po[0] $(if ($cp.Count) { $cp[0] } else { $null }) }
+        # BIOS (10)
+        $bi = @(& $bij 10 10)
+        if ($bi.Count) {
+            if (& $rood $bi[0]) { & $voeg 'veilig' 'BIOS' 'nieuwere versie via Windows Update' 'veiliger' $script:modHardware $bi[0] $null }
+            elseif (([string]$bi[0].Toelichting) -match 'biedt geen nieuwere BIOS') { & $voeg 'veilig' 'BIOS' 'geen nieuwere via Windows Update' 'in orde' $script:modHardware $bi[0] $null }
+        }
+    }
+
+    # ---------------------------------------------------------- veiligheid (uit Windows versnellen en Software bijwerken)
+    if ($V.Count) {
+        $titels = @($V | ForEach-Object { [string]$_.Titel })
+        $vs = @($V | Where-Object { ([string]$_.Titel) -match '^(Geen actieve virusscanner|Twee virusscanners|Virusdefinities verouderd)' })
+        $ok = @($V | Where-Object { ([string]$_.Titel) -like 'Beveiliging in orde*' })
+        if ($vs.Count) {
+            $o = $(if (([string]$vs[0].Titel) -like 'Twee virusscanners*') { 'let op' } else { 'veiliger' })
+            & $voeg 'veilig' 'Virusscanner' (& $kaal $vs[0]) $o $script:modVersnellen $vs[0] $null
+        } elseif ($ok.Count) {
+            $u = $(if (([string]$ok[0].Titel) -match '\(([^,]+) actief') { "$($Matches[1]) actief en bijgewerkt" } else { 'actief' })
+            & $voeg 'veilig' 'Virusscanner' $u 'in orde' $script:modVersnellen $ok[0] $null
+        }
+        $fw = @($V | Where-Object { ([string]$_.Titel) -like 'Windows Firewall staat uit*' })
+        if ($fw.Count) { & $voeg 'veilig' 'Firewall' ((& $kaal $fw[0]) -replace '^Windows Firewall staat uit', 'uit') 'veiliger' $script:modVersnellen $fw[0] $null }
+        else { & $voeg 'veilig' 'Firewall' $(if ($ok.Count -and ([string]$ok[0].Titel) -match 'firewall: ([^)]+)\)') { "$($Matches[1]) actief" } else { 'Windows Firewall aan' }) 'in orde' $script:modVersnellen $(if ($ok.Count) { $ok[0] } else { $null }) $null }
+        $w10 = @($V | Where-Object { ([string]$_.Titel) -like 'Windows 10 krijgt geen gewone updates meer*' })
+        if ($w10.Count) { & $voeg 'veilig' 'Windows' 'Windows 10 krijgt geen gewone updates meer' 'let op' $script:modVersnellen $w10[0] $null }
+    } else {
+        & $voeg 'veilig' 'Virusscanner en firewall' $(if ($script:modVersnellen.Scannen) { 'wordt bekeken...' } else { 'nog niet bekeken' }) 'nog niet bekeken' $script:modVersnellen $null $null
+    }
+    # Updates
+    if ($script:modBijwerken.Gescand -or $B.Count) {
+        $up = @($B | Where-Object { $_.Groep -in 'programmas', 'windows', 'fabrikant' -and $_.Status -ne 'Gedaan' -and -not ([string]$_.Titel -like 'Alles is bijgewerkt*') })
+        $bv = @($up | Where-Object { ([string]$_.Titel) -match 'Security|Beveiliging|Cumulative|Cumulatieve|Malicious|schadelijke software|Defender' })
+        if ($up.Count) {
+            $u = $(if ($bv.Count) { '{0} klaar, waarvan {1} voor beveiliging' -f $up.Count, $bv.Count } else { '{0} klaar' -f $up.Count })
+            & $voeg 'veilig' 'Updates' $u 'veiliger' $script:modBijwerken $up[0] $null
+        } elseif (-not $script:modBijwerken.Scannen) {
+            & $voeg 'veilig' 'Updates' 'alles is bijgewerkt' 'in orde' $script:modBijwerken $null $null
+        } else {
+            & $voeg 'veilig' 'Updates' 'wordt gezocht...' 'nog niet bekeken' $script:modBijwerken $null $null
+        }
+    } else {
+        & $voeg 'veilig' 'Updates' $(if ($script:modBijwerken.Scannen) { 'wordt gezocht...' } else { 'nog niet gezocht' }) 'nog niet bekeken' $script:modBijwerken $null $null
+    }
+
+    # ---------------------------------------------------------- onderhoud (uit Windows versnellen)
+    if ($V.Count) {
+        $mee = @($V | Where-Object { $_.Groep -eq 'Opstarten' -and (& $kol $_ 1) -eq 'Laag' -and $_.Status -ne 'Gedaan' })
+        if ($mee.Count -ge 3) { & $voeg 'onderhoud' 'Opstarten' ("{0} programma's starten onnodig mee" -f $mee.Count) 'gratis winst' $script:modVersnellen $mee[0] $null }
+        else { & $voeg 'onderhoud' 'Opstarten' $(if ($mee.Count) { "$($mee.Count) programma('s) starten mee" } else { 'geen onnodige meestarters' }) 'in orde' $script:modVersnellen $(if ($mee.Count) { $mee[0] } else { $null }) $null }
+        $weg = @($V | Where-Object { $_.Groep -eq 'Opslag' -and (& $kol $_ 2) -eq 'Kan BitFit doen' -and $_.Status -ne 'Gedaan' })
+        if ($weg.Count) { & $voeg 'onderhoud' 'Opruimen' $(if ($weg.Count -eq 1) { '1 onderdeel op te ruimen' } else { '{0} onderdelen op te ruimen' -f $weg.Count }) 'gratis winst' $script:modVersnellen $weg[0] $null }
+        else { & $voeg 'onderhoud' 'Opruimen' 'niets bijzonders op te ruimen' 'in orde' $script:modVersnellen $null $null }
+        $gn = @($V | Where-Object { ([string]$_.Titel) -like 'Geheugen nu:*' })
+        if ($gn.Count) { & $voeg 'onderhoud' 'Geheugengebruik' ((& $kaal $gn[0]) -replace '^Geheugen nu:\s*', '') $(if (& $rood $gn[0]) { 'let op' } else { 'in orde' }) $script:modVersnellen $gn[0] $null }
+    }
+
+    # ---------------------------------------------------------- de lijst opbouwen
+    $K.Taken.Clear()
+    foreach ($r in $rijen) {
+        $kl = $script:keurKleur[$r.Oordeel]
+        $toel = "Uitslag: $($r.Uitslag)`r`nOordeel: $($r.Oordeel)"
+        if ($r.Taak -and $r.Taak.Toelichting) { $toel += "`r`n`r`n" + ([string]$r.Taak.Toelichting) }
+        $naar = $(if ($r.Doel) { "Naar $($r.Doel.Naam)" } else { 'Openen' })
+        New-Taak -Module $K -Groep $r.Groep -Titel $r.Onderdeel -Kolommen @($r.Uitslag, $r.Oordeel) -Toelichting $toel `
+            -Openen $(if ($r.Doel) { $script:openKeuring } else { $null }) -OpenenTekst $naar `
+            -Data @{ Doel = $r.Doel; Taak = $r.Taak; Ouder = $r.Ouder; Oordeel = $r.Oordeel } `
+            -Kleuren @(, @(2, $kl[0], $kl[1])) -Grijs ($r.Oordeel -eq 'nog niet bekeken')
+    }
+    $tel = @{}; foreach ($r in $rijen) { $tel[$r.Oordeel] = 1 + [int]$tel[$r.Oordeel] }
+    $K.Extra['Telling'] = $tel
+    $K.Gescand = $true
+    $delen = @(foreach ($o in 'gratis winst', 'veiliger', 'let op', 'aanschaf loont') { if ($tel[$o]) { "$($tel[$o]) $o" } })
+    $voorlopig = @($script:modHardware, $script:modVersnellen, $script:modBijwerken | Where-Object { $_.Extra['Voorlopig'] }).Count
+    $K.Info = $(if ($delen.Count) { $delen -join '   ·   ' } else { 'Alles in orde' }) + $(if ($voorlopig) { '   (deels de uitslag van de vorige keer; BitFit kijkt opnieuw)' } else { "   ·   gekeurd om $(Get-Date -Format 'HH:mm')" })
+    Update-ModuleLijst $K
+    if ($K.InfoLabel) { $K.InfoLabel.Text = $K.Info; $K.InfoLabel.ForeColor = $(if ($voorlopig) { $script:kPetrol } else { $script:kGrijs }) }
+    if ($K.ZijItem) { $K.ZijItem.Invalidate() }
+}
+
+# Gratis verbeteringen klaarzetten: de updates en de veilige keuzes van Windows versnellen.
+# Hardware-adviezen (BIOS, schermverversing) kan BitFit niet zelf doen; die staan als uitleg bij de regel.
+function Set-GratisVerbeteringen {
+    $n = 0
+    foreach ($t in $script:modBijwerken.Taken) { if ($t.Groep -in 'programmas', 'store', 'windows' -and $t.KanUitvoeren -and $t.Status -ne 'Gedaan') { Set-Gekozen $t $true; if ($t.Gekozen) { $n++ } } }
+    foreach ($t in $script:modVersnellen.Taken) {
+        if ($t.KanUitvoeren -and $t.Status -ne 'Gedaan' -and $t.Data.Risico -in 'Geen', 'Laag' -and $t.Groep -notin 'Processen', 'Onderhoud') { Set-Gekozen $t $true; if ($t.Gekozen) { $n++ } }
+    }
+    Update-Tellers
+    $zelf = @($script:modKeuring.Taken | Where-Object { $_.Data.Oordeel -eq 'gratis winst' -and $_.Data.Doel -eq $script:modHardware }).Count
+    $extra = $(if ($zelf) { "`r`n`r`n$zelf gratis verbetering(en) bij de hardware doe je zelf (bijvoorbeeld in het BIOS of de Windows-instellingen); de uitleg staat bij de regel in het rapport." } else { '' })
+    if ($n) { Show-Melding ("{0} verbetering(en) aangevinkt in Software bijwerken en Windows versnellen. Klik op Alles starten om ze door te voeren.{1}" -f $n, $extra) }
+    elseif (-not $script:modVersnellen.Gescand) { Show-Melding 'Windows versnellen is nog niet bekeken. Wacht tot het rapport klaar is en probeer het dan opnieuw.' }
+    else { Show-Melding ("Er staan geen gratis verbeteringen klaar die BitFit zelf kan doen.{0}" -f $extra) }
+}
+
+# Pictogram: een klembord met een vinkje, zelf getekend
+function New-RapportPictogram([int]$Maat) {
+    $b = New-Object System.Drawing.Bitmap($Maat, $Maat)
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $f = $Maat / 32.0
+    $kw = New-Object System.Drawing.SolidBrush($script:kMint)
+    $g.FillRectangle($kw, [single](6 * $f), [single](5 * $f), [single](20 * $f), [single](25 * $f))
+    $klem = New-Object System.Drawing.SolidBrush($script:kWit)
+    $g.FillRectangle($klem, [single](11 * $f), [single](2 * $f), [single](10 * $f), [single](6 * $f))
+    $lijn = New-Object System.Drawing.Pen($script:kDonkerblauw, [single](1.6 * $f))
+    foreach ($y in 13, 18) { $g.DrawLine($lijn, [single](10 * $f), [single]($y * $f), [single](15 * $f), [single]($y * $f)) }
+    $vink = New-Object System.Drawing.Pen($script:kOranje, [single](3 * $f))
+    $vink.StartCap = 'Round'; $vink.EndCap = 'Round'; $vink.LineJoin = 'Round'
+    $g.DrawLines($vink, [System.Drawing.PointF[]]@(
+        (New-Object System.Drawing.PointF([single](15 * $f), [single](22 * $f))),
+        (New-Object System.Drawing.PointF([single](18.5 * $f), [single](25.5 * $f))),
+        (New-Object System.Drawing.PointF([single](24 * $f), [single](15 * $f)))))
+    $kw.Dispose(); $klem.Dispose(); $lijn.Dispose(); $vink.Dispose(); $g.Dispose()
+    return $b
+}
+
 # ================================================================== alles op een rij
-$script:modules = @($script:modVerwijderen, $script:modBijwerken, $script:modVersnellen, $script:modHardware)
+$script:modules = @($script:modKeuring, $script:modVerwijderen, $script:modBijwerken, $script:modVersnellen, $script:modHardware)
 $script:maakHerstelpunt = $true
 $script:actieTitel = ''
 $script:totaalGekozen = 0
@@ -6129,6 +6380,7 @@ function New-ChipPictogram([int]$Maat) {
 
 function Get-ModulePictogram([string]$Naam, [string]$Bron, [int]$Maat) {
     if ($Naam -eq 'Hardware versnellen') { try { return (New-ChipPictogram $Maat) } catch { return $null } }
+    if ($Naam -eq 'Keuringsrapport') { try { return (New-RapportPictogram $Maat) } catch { return $null } }
     # 1. de oude snelkoppeling, als die er is (zoals op de laptop)
     foreach ($lnk in @((Join-Path $script:map "oude-snelkoppelingen\$Naam.lnk"), (Join-Path ([Environment]::GetFolderPath('Desktop')) "$Naam.lnk"))) {
         if (-not (Test-Path -LiteralPath $lnk)) { continue }
@@ -6204,7 +6456,7 @@ foreach ($mod in $script:modules) {
                     ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter))
             }
             $tx = $px + $maat + (S 14)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, ('{0}. {1}' -f $m.Nr, $m.Naam), $script:fTegel, (New-Object System.Drawing.Point($tx, (S 17))), $script:kWit, $achter)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $(if ($m.Nr) { '{0}. {1}' -f $m.Nr, $m.Naam } else { $m.Naam }), $script:fTegel, (New-Object System.Drawing.Point($tx, (S 17))), $script:kWit, $achter)
             $status = Get-ZijStatus $m
             $kleur = $(if ($status -like 'Bezig*') { $script:kOranje } else { $script:kMint })
             [System.Windows.Forms.TextRenderer]::DrawText($g, $status, $script:fNormaal, (New-Object System.Drawing.Point(($tx + 1), (S 40))), $kleur, $achter)
@@ -6394,9 +6646,11 @@ function New-ModulePaneel($M, [object[]]$Balk, [object[]]$Onder, [scriptblock]$V
     })
     $lv.add_Resize({
         param($afz, $e)
+        # De brede kolom (standaard de eerste) krijgt de ruimte die overblijft
+        $bk = $(if ($afz.Tag.Extra['BreedKolom']) { [int]$afz.Tag.Extra['BreedKolom'] } else { 0 })
         $rest = $afz.ClientSize.Width - 4
-        for ($k = 1; $k -lt $afz.Columns.Count; $k++) { $rest -= $afz.Columns[$k].Width }
-        if ($rest -gt (S 180)) { $afz.Columns[0].Width = $rest }
+        for ($k = 0; $k -lt $afz.Columns.Count; $k++) { if ($k -ne $bk) { $rest -= $afz.Columns[$k].Width } }
+        if ($rest -gt (S 180)) { $afz.Columns[$bk].Width = $rest }
     })
     $M.Lv = $lv
 
@@ -6496,6 +6750,14 @@ function New-Vinkje([string]$Tekst, [bool]$Aan, [scriptblock]$Wijzig) {
     $c.add_CheckedChanged($Wijzig)
     return $c
 }
+
+# --- 0. Keuringsrapport (alleen uitslagen: geen vinkjes, niets uit te voeren)
+New-ModulePaneel $script:modKeuring @(
+    (New-Knop 'Gratis verbeteringen aanvinken' { Invoke-Veilig { Set-GratisVerbeteringen } })
+) @() { Start-VersnelAnalyse } 'Opnieuw keuren'
+$script:modKeuring.Lv.CheckBoxes = $false
+$script:modKeuring.KnopUitvoeren.Visible = $false
+$script:modKeuring.InfoLabel.Text = 'Het rapport vult zich zodra BitFit de onderdelen heeft bekeken.'
 
 # --- 1. Software verwijderen
 $lblZoek = New-Object System.Windows.Forms.Label
@@ -6781,6 +7043,8 @@ $script:secKlok.add_Tick({
     try { Test-Info } catch { Write-Log "Hardware-info: $_" }
     try { Test-SoftwareScan } catch { Write-Log "Software inlezen: $_" }
     try { Test-ZoekenUpdates } catch { Write-Log "Zoeken naar updates: $_" }
+    # Keuringsrapport bijwerken als een van de onderdelen is veranderd
+    if ($script:keuringVuil -and -not $script:uitvoeren) { $script:keuringVuil = $false; try { Update-Keuring } catch { Write-Log "Keuringsrapport: $($_.Exception.Message)" } }
     # Windows versnellen en Hardware versnellen vooraf bekijken, als je ze nog niet hebt geopend:
     # 3 seconden nadat de softwarelijst en de hardware-info binnen zijn
     if (-not $script:voorafGepland -and -not $script:stil -and $script:opstartFase -ne 1 -and $script:infoKlaar -and
@@ -6823,7 +7087,7 @@ $form.add_Shown({
         $wa = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
         if ($script:form.Width -gt $wa.Width -or $script:form.Height -gt $wa.Height) { $script:form.WindowState = 'Maximized' }
         $script:form.Activate()
-        Show-Module $(if ($script:startBijwerken) { $script:modBijwerken } else { $script:modVerwijderen })
+        Show-Module $(if ($script:startBijwerken) { $script:modBijwerken } else { $script:modKeuring })
         foreach ($mod in $script:modules) { Show-Details $mod $null }
         Update-Tellers
         $script:animKlok.Start()
